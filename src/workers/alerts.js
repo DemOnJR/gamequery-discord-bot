@@ -114,7 +114,7 @@ function buildEmbed(alert, snapshot) {
     case 'offline':
       embed.setColor(embeds.COLORS.offline)
         .setTitle(`🔴 ${name} went offline`)
-        .setDescription('The query fleet can no longer reach this server.');
+        .setDescription('No recent answer from this server.');
       break;
 
     case 'online':

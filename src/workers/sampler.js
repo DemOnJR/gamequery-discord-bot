@@ -7,9 +7,9 @@ const config = require('../config');
 
 /*
   Records one player-count sample for every server any live guild tracks. It
-  reads the cache the worker fleet already fills rather than querying anything
-  itself, so a hundred guilds tracking the same popular server cost one Redis
-  read, not a hundred UDP packets.
+  reads what GameQuery already knows rather than querying anything itself, so a
+  hundred guilds tracking the same popular server cost one read, not a hundred
+  queries.
 */
 async function tick() {
   const tracked = await store.allActiveTrackedServers();

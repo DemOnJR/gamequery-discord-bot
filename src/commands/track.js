@@ -133,8 +133,8 @@ async function handleAdd(interaction) {
     addedBy: interaction.user.id,
   });
 
-  // Three days of real probes usually already exist for a server the fleet has
-  // seen, which makes /graph useful immediately rather than tomorrow.
+  // On the hosted instance, a server GameQuery already knows usually has a few
+  // days of readings, which makes /graph useful immediately, not tomorrow.
   const backfilled = serverId ? await history.backfillFromProbeAttempts(serverId, validation.address).catch(() => 0) : 0;
   const snapshot = await servers.getSnapshot(validation.address, gameId);
 

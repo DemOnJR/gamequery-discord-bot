@@ -13,8 +13,8 @@ const config = require('../../config');
   Two behaviours of the API shape the code here:
 
     - POST /v1/post/fetch AUTO-REGISTERS any address it has not seen. That is
-      also how a newly tracked server enters the probe fleet, so ensureTracked()
-      is a fetch rather than a separate call.
+      also how GameQuery starts checking a newly tracked server, so
+      ensureTracked() is a fetch rather than a separate call.
     - It takes up to 1000 servers per request. Batching therefore matters: a
       guild tracking 25 servers costs ONE request, not 25. On the FREE package's
       1440 requests/day, a five-minute sampler uses 288 of them regardless of

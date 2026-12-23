@@ -42,8 +42,8 @@ function isReady() {
 }
 
 /*
-  Reads the same keys the v1 API serves. A miss is normal for a server that has
-  never been probed successfully; callers fall back to the servers table.
+  A miss is normal for a server that has never answered; callers fall back to
+  the servers table.
 */
 async function getServerPayloads(addresses) {
   const result = new Map();

@@ -59,14 +59,13 @@ const config = {
   /*
     Where live server data comes from.
 
-    `api`    the public gamequery.dev API. The default, and the only mode that
-             works outside our cluster, so this is what every self-hosted copy
-             uses.
-    `direct` the platform's own Redis and Postgres. Skips the HTTP hop and the
-             API quota, and only works inside the gamequery.dev cluster.
+    `api`    the public gamequery.dev API. The default, and the only mode a
+             self-hosted copy can use.
+    `direct` only for the copy we host ourselves. Skips the HTTP hop and the API
+             quota.
 
     A gamequery.dev API key is required either way. The bot is a client of the
-    service; it never speaks a game protocol itself.
+    service; it never contacts a game server itself.
   */
   source: String(process.env.GAMEQUERY_SOURCE || 'api').trim().toLowerCase(),
 
@@ -136,8 +135,7 @@ const config = {
     keyPrefix: process.env.REDIS_KEY_PREFIX || 'API_V1_',
   },
 
-  // A cached payload older than this is reported as stale rather than live,
-  // matching how the v1 API decides freshness.
+  // A reading older than this many seconds is reported as stale, not live.
   maxServerAgeSeconds: int(process.env.MAX_SERVER_AGE_SECONDS, 600),
 
   intervals: {

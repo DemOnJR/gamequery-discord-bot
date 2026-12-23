@@ -5,13 +5,11 @@ const redisClient = require('../redisClient');
 const games = require('../games');
 
 /*
-  Reads the platform's own Redis and Postgres directly.
+  The data source for the copy we host ourselves. It returns the same payloads
+  the API would have returned, without the HTTP hop and the API quota.
 
-  This only works INSIDE the gamequery.dev cluster and is not something a
-  self-hosted copy can use: it needs the credentials for our Redis and our
-  `servers` table. It exists because the hosted instance can skip the HTTP hop
-  and the API quota entirely, reading the same payloads the API would have
-  returned.
+  This is not something a self-hosted copy can use: it needs access that only
+  the hosted instance has.
 
   Anyone running this bot themselves wants apiSource. GAMEQUERY_SOURCE defaults
   to `api` for exactly that reason; `direct` has to be asked for.
@@ -50,9 +48,9 @@ async function listGames() {
 }
 
 /*
-  Registers the address in the platform's servers table, which is what makes the
-  distributed worker fleet start probing it. Mirrors POST /v1/post/fetch, which
-  is how the API path achieves the same thing.
+  Registers the address in the platform's servers table, which is what makes
+  GameQuery start checking it. Mirrors POST /v1/post/fetch, which is how the API
+  path achieves the same thing.
 */
 async function registerAddresses(entries) {
   if (entries.length === 0) {

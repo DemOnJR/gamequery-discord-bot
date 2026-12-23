@@ -13,7 +13,7 @@ function normalizeAddress(value) {
 
 /*
   The API only accepts dotted-quad IP:port, so a hostname typed into Discord
-  would be silently dropped rather than probed. Rejecting it here, with the
+  would be silently dropped rather than checked. Rejecting it here, with the
   reason, beats accepting a server that will never come online.
 */
 function validateAddress(value) {
@@ -69,9 +69,9 @@ async function ensureTracked(gameId, address) {
     [game, normalized]
   );
 
-  // Registers the address with the query fleet so it starts being probed. In
-  // api mode this is POST /v1/post/fetch, which auto-registers; in direct mode
-  // it is an insert into the platform's servers table.
+  // Registers the address with GameQuery so it starts being checked. In api
+  // mode this is POST /v1/post/fetch, which auto-registers; in direct mode it
+  // is an insert into the platform's servers table.
   await source.fetchRaw([{ game, address: normalized }]).catch((error) => {
     console.error(`[servers] could not register ${normalized}: ${error.message}`);
   });

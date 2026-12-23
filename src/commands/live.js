@@ -288,7 +288,7 @@ async function handleGraph(interaction) {
   }
 
   if (!tracked.server_id) {
-    await interaction.editReply('That server is not registered with the query fleet yet. Re-add it with `/track add`.');
+    await interaction.editReply('That server is not registered with GameQuery yet. Re-add it with `/track add`.');
     return;
   }
 

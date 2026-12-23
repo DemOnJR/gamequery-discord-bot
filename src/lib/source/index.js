@@ -9,12 +9,12 @@ const directSource = require('./directSource');
 
   `api`    the public gamequery.dev API. The default, and the only mode a
            self-hosted copy can use. Needs a gamequery.dev API key.
-  `direct` the platform's own Redis and Postgres. Only works inside our
-           cluster; skips the HTTP hop and the API quota.
+  `direct` only for the copy we host ourselves; skips the HTTP hop and the API
+           quota.
 
   A gamequery.dev API key is required in BOTH modes. The bot is a client of the
-  gamequery.dev service, not a standalone program that happens to speak game
-  protocols, and nothing here queries a game server on its own.
+  gamequery.dev service, not a standalone program, and nothing here queries a
+  game server on its own.
 */
 
 function selected() {

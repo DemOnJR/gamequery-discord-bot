@@ -91,11 +91,11 @@ twelve commands to memorise.
 - **A gamequery.dev API key** — free, from
   [gamequery.dev/dashboard/keys](https://gamequery.dev/dashboard/keys)
 
-The API key is required. This bot does not speak game protocols itself: every
-server reading comes from the gamequery.dev API, which is what lets it query
-334 games without you opening a port, running a query node, or getting your IP
-rate-limited by a game server. Without a key it will refuse to start rather
-than run and report every server as unknown.
+The API key is required. The bot never contacts a game server itself: every
+server reading comes from the gamequery.dev API, which is what lets it cover
+334 games without you opening a port, querying every server yourself, or
+getting your IP rate-limited by a game server. Without a key it will refuse to
+start rather than run and report every server as unknown.
 
 A free key allows 1440 requests a day. The bot batches up to 1000 servers into
 one request, so a five-minute poll costs 288 requests a day no matter how many
@@ -169,14 +169,14 @@ and [`src/config.js`](src/config.js).
 ## How it works
 
 ```
-Discord  <-->  bot  <-->  gamequery.dev API  -->  worker fleet  -->  game servers
+Discord  <-->  bot  <-->  gamequery.dev API
                  |
                  +-->  PostgreSQL (its own schema)
 ```
 
-The bot never contacts a game server. It asks gamequery.dev, whose distributed
-worker fleet does the probing, so a firewalled server sees those probes and not
-traffic from your host, and you do not maintain fifty game protocols.
+The bot never contacts a game server. It asks gamequery.dev, which checks the
+servers for you. A firewalled server therefore sees queries from GameQuery, not
+from your host, and you never have to work out how each game is queried.
 
 Postgres holds the bot's own state and its player history. History is keyed on
 the **server**, not on a Discord guild, so two guilds watching the same address

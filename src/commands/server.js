@@ -50,9 +50,9 @@ async function execute(interaction) {
   let note = null;
 
   /*
-    An address nobody has asked about before has no cached payload. Registering
-    it here is the whole point of the command being free: the fleet starts
-    probing it, and the next /server call has real data.
+    An address nobody has asked about before has no data yet. Registering it
+    here is the whole point of the command being free: GameQuery starts checking
+    it, and the next /server call has real data.
   */
   if (!snapshot || !snapshot.known) {
     const serverId = await servers.ensureTracked(gameId, address);

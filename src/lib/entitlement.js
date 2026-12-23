@@ -5,10 +5,10 @@ const config = require('../config');
 
 /*
   API PRO product/price ids, read from the same environment the website uses so
-  the bot and the checkout never disagree about what "PRO" is. The shared
-  Stripe account also carries counter-strike-boost.com's products, so an
-  unfiltered "any active subscription" check would hand GameQuery PRO to a CSB
-  customer. Everything below filters on these identifiers.
+  the bot and the checkout never disagree about what "PRO" is. A subscription
+  can also be for a different product, so an unfiltered "any active
+  subscription" check would hand PRO to the wrong customers. Everything below
+  filters on these identifiers.
 */
 function getApiProIdentifiers() {
   const keys = [
@@ -60,7 +60,7 @@ async function hasActiveApiPro(email) {
 
   if (identifiers.length === 0) {
     // Without identifiers the only safe answer is "no". Granting PRO to every
-    // subscriber on a shared Stripe account would leak CSB's customers in.
+    // subscriber would include people who pay for a different product.
     console.warn('[entitlement] no STRIPE_API_PRO_* identifiers configured; treating everyone as free');
     return false;
   }

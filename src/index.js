@@ -229,9 +229,9 @@ client.on(Events.Error, (error) => {
 });
 
 /*
-  A tiny health endpoint so Kubernetes can tell "the process is up" from "the
-  gateway is connected". A bot that has lost its websocket still has a live
-  process, and without this the pod would look healthy while doing nothing.
+  A tiny health endpoint that tells "the process is up" from "the gateway is
+  connected". A bot that has lost its websocket still has a live process, and
+  without this it would look healthy while doing nothing.
 */
 function startHealthServer() {
   const port = parseInt(process.env.HEALTH_PORT || '8081', 10);
@@ -296,8 +296,8 @@ async function main() {
   // DATABASE_URL and starts the process; there is no separate migrate step.
   await migrate.run();
 
-  // Only the direct source needs the platform's Redis; in api mode connecting
-  // to a Redis that is not there must not hold up boot.
+  // Only the direct source needs Redis; in api mode connecting to a Redis that
+  // is not there must not hold up boot.
   if (config.source === 'direct') {
     await redisClient.connect().catch((error) => {
       console.error('[bot] redis unavailable at boot:', error.message);
@@ -308,7 +308,7 @@ async function main() {
     The gamequery.dev API key is a hard requirement, not a nicety.
 
     Every piece of server data the bot shows comes from gamequery.dev; it never
-    speaks a game protocol itself. Starting without working credentials would
+    contacts a game server itself. Starting without working credentials would
     produce a bot that connects to Discord, answers every command, and reports
     every server as unknown forever, which reads as the bot being broken rather
     than as unconfigured. Failing loudly at boot is the honest behaviour.

@@ -9,8 +9,7 @@ const config = require('../config');
 
   Without this, PRO would be granted at /pro claim and never taken away: a
   customer who cancels would keep 25 tracked servers and 2-minute refreshes
-  forever. The website's Stripe webhook keeps billing_subscriptions honest;
-  this loop is what turns that into the bot's behaviour.
+  forever. This loop releases those guilds once the subscription has ended.
 
   It also enforces the per-subscription guild cap after the fact. Claims are
   checked at claim time, but a subscription can be applied to a guild, the bot

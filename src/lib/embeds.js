@@ -146,7 +146,7 @@ function serverEmbed(snapshot, options = {}) {
     } else if (snapshot.lastOnlineAt) {
       notes.push(`Last seen online ${relativeTime(snapshot.lastOnlineAt)}.`);
     } else if (!snapshot.known) {
-      notes.push('This address has not been probed yet. First results usually arrive within a few minutes.');
+      notes.push('This address has not been checked yet. First results usually arrive within a few minutes.');
     } else {
       notes.push('No successful query on record yet.');
     }

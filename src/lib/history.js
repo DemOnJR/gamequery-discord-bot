@@ -122,11 +122,10 @@ async function rollupHours(serverIds) {
 /*
   A newly tracked server would otherwise show an empty graph for its first day.
 
-  On the hosted instance the platform's distributed_probe_attempts already holds
-  roughly three days of real probes for every server the fleet touches, so a
+  The hosted instance often has a few days of readings for it already, so a
   one-off backfill makes /graph useful from the first minute rather than
-  tomorrow. A self-hosted bot has no such table and simply starts its history at
-  the first sample, which is why the table is looked up rather than assumed.
+  tomorrow. A self-hosted bot has no earlier readings and simply starts its
+  history at the first sample, so the code checks for them before copying any.
 
   De-duplicated by the sample primary key, so running it twice is harmless.
 */
