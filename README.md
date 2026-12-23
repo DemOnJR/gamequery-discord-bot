@@ -134,9 +134,10 @@ render, but with no text on them.
 
 The bot prints its own invite URL at startup. It needs these permissions:
 
-`Manage Channels` (renaming counter channels), `View Channels`,
-`Send Messages`, `Manage Messages`, `Embed Links`, `Attach Files`,
-`Read Message History` — permission integer `125968`.
+`Manage Channels` (renaming counter channels), `Connect` (without it Discord
+does not let anyone rename a voice channel; the bot never joins one),
+`View Channels`, `Send Messages`, `Manage Messages`, `Embed Links`,
+`Attach Files`, `Read Message History` — permission integer `1174544`.
 
 Leave **all three privileged gateway intents off**. The bot requests only the
 `Guilds` intent, so it cannot read your messages or your member list, and the
@@ -195,7 +196,8 @@ Things worth knowing if you plan to modify it:
 
 - **Discord rate-limits channel renames to twice per ten minutes per channel**,
   and enforces it by queueing rather than erroring. A rename is only spent when
-  the rendered name actually differs from the last one written.
+  the rendered name actually differs from the last one written, or when Discord
+  refused the last one.
 - **Alerts fire on transitions, never on states.** A server down for a week
   pings once, not every two minutes.
 - **An unreachable server renders as `--`, never `0`.** Telling members a
@@ -204,6 +206,10 @@ Things worth knowing if you plan to modify it:
 - **Missing data is not downtime.** When the API cannot be reached, nobody is
   alerted and no outage is recorded. Counters and live messages keep their last
   value for about ten minutes before they say that there is no data.
+- **The bot only forgets what was deleted.** A counter or live message is dropped,
+  and an alert is switched off, when Discord says that its channel or message does
+  not exist. A timeout, a server error or a missing permission changes nothing: the
+  bot tries again, and goes on once that is over.
 - **Run one instance.** Two on the same token would both rename channels and
   could double-post alerts.
 

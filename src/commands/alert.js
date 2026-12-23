@@ -211,9 +211,14 @@ async function handleList(interaction) {
   const lines = alerts.map((row) => {
     const last = row.last_fired_at ? embeds.relativeTime(new Date(row.last_fired_at)) : 'never';
     const mention = row.mention_role_id ? ` · pings <@&${row.mention_role_id}>` : '';
+    const state = row.is_active ? `cooldown ${row.cooldown_minutes}m · last fired ${last}` : '⚠️ switched off';
     return `**#${row.id}** ${row.label || row.address} ${describe(row)}\n`
-      + ` <#${row.channel_id}>${mention} · cooldown ${row.cooldown_minutes}m · last fired ${last}`;
+      + ` <#${row.channel_id}>${mention} · ${state}`;
   });
+
+  if (alerts.some((row) => !row.is_active)) {
+    lines.unshift('⚠️ I switched off the marked alerts, because I could not post in their channel. Remove them and add them again.');
+  }
 
   const embed = new EmbedBuilder()
     .setColor(embeds.COLORS.neutral)

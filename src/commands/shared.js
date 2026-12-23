@@ -6,6 +6,7 @@ const hosted = require('../lib/hosted');
 const store = require('../lib/store');
 const games = require('../lib/games');
 const embeds = require('../lib/embeds');
+const { SURE_AFTER, REFUSED_RETRY_MINUTES } = require('../lib/discordErrors');
 const config = require('../config');
 
 const EPHEMERAL = MessageFlags.Ephemeral;
@@ -67,6 +68,17 @@ async function denyWithUpsell(interaction, reason, plan) {
   } else {
     await interaction.reply({ ...payload, flags: EPHEMERAL });
   }
+}
+
+/*
+  For the lists of counters and live messages. One that Discord refuses to change is kept,
+  so the list has to say why it stands still.
+*/
+function refusedNote(row, permissions) {
+  return row.fail_streak >= SURE_AFTER
+    ? `\n ⚠️ Discord does not let me change it. Usually a permission is missing in that channel itself: ${permissions}. `
+      + `I try again every ${REFUSED_RETRY_MINUTES} minutes.`
+    : '';
 }
 
 /*
@@ -137,6 +149,7 @@ module.exports = {
   requireGuild,
   getPlan,
   denyWithUpsell,
+  refusedNote,
   gameAutocomplete,
   trackedAutocomplete,
   resolveTracked,

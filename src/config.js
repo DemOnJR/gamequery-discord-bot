@@ -119,12 +119,13 @@ const config = {
 };
 
 /*
-  125968 = Manage Channels | View Channel | Send Messages | Manage Messages |
-  Embed Links | Attach Files | Read Message History. Manage Channels is the
-  only privileged-looking bit and it is what renames the counter channels;
-  without it every other feature still works.
+  1174544 = Manage Channels | View Channel | Send Messages | Manage Messages |
+  Embed Links | Attach Files | Read Message History | Connect. Manage Channels is
+  the only privileged-looking bit and it is what renames the counter channels;
+  without it every other feature still works. Connect is needed for the same thing:
+  Discord lets nobody rename a voice channel that they may not join.
 */
-config.invitePermissions = process.env.INVITE_PERMISSIONS || '125968';
+config.invitePermissions = process.env.INVITE_PERMISSIONS || '1174544';
 
 function buildInviteUrl(clientId) {
   return clientId

@@ -8,6 +8,9 @@ const servers = require('../lib/servers');
 const entitlement = require('../lib/entitlement');
 const embeds = require('../lib/embeds');
 const games = require('../lib/games');
+const { alone, inProgress } = require('../lib/background');
+const { once } = require('../lib/once');
+const { nullIfGone } = require('../lib/discordErrors');
 
 /*
   Alerts fire on a TRANSITION, never on a state.
@@ -25,7 +28,8 @@ const games = require('../lib/games');
 
   A message that is due but cannot be sent yet is not lost either. The new state is
   only saved once the message is out, so the next pass tries again for as long as
-  there is still something to report.
+  there is still something to report. That is also why a pass leaves out an alert
+  whose message is still on its way: it would see the same change and send it again.
 */
 
 function mapFingerprint(map) {
@@ -193,15 +197,56 @@ async function loadActiveAlerts() {
   return entitlement.onlyPro(rows);
 }
 
-async function tick(client) {
-  const alerts = await loadActiveAlerts();
+// Trouble is only logged. The state stays as it was then, so the next pass tries again.
+async function send(client, alert, snapshot, next) {
+  try {
+    const guild = client.guilds.cache.get(alert.guild_id)
+      || await client.guilds.fetch(alert.guild_id);
+
+    if (guild.available === false) {
+      // Discord itself says that it has trouble with this guild right now.
+      return;
+    }
+
+    const channel = guild.channels.cache.get(alert.channel_id)
+      || await guild.channels.fetch(alert.channel_id).catch(nullIfGone);
+
+    if (!channel || typeof channel.send !== 'function') {
+      await store.deactivateAlert(alert.id);
+      console.log(`[alerts] deactivated alert ${alert.id}: channel ${alert.channel_id} unusable`);
+      return;
+    }
+
+    await channel.send({
+      content: alert.mention_role_id ? `<@&${alert.mention_role_id}>` : undefined,
+      embeds: [buildEmbed(alert, snapshot)],
+      allowedMentions: alert.mention_role_id ? { roles: [alert.mention_role_id] } : { parse: [] },
+      ...once('alert', alert.id, alert.last_fired_at, next),
+    });
+
+    await store.setAlertState(alert.id, next, true);
+  } catch (error) {
+    console.error(`[alerts] send failed for alert ${alert.id}: ${error.message}`);
+  }
+}
+
+const keyOf = (alert) => `alert ${alert.id}`;
+
+/*
+  Starts the messages that are due and returns them. It does not wait for them, because one
+  channel that does not answer must not make all the other alerts late.
+*/
+async function startDue(client) {
+  // Asked before the alerts are read. What is saved about these is older than their message.
+  const onTheirWay = inProgress();
+  const alerts = (await loadActiveAlerts()).filter((alert) => !onTheirWay.has(keyOf(alert)));
 
   if (alerts.length === 0) {
-    return { evaluated: 0, fired: 0 };
+    return [];
   }
 
   const snapshots = await servers.getTrackedSnapshots(alerts);
-  let fired = 0;
+  const messages = [];
 
   for (const alert of alerts) {
     const snapshot = snapshots.get(alert.address);
@@ -224,37 +269,17 @@ async function tick(client) {
       continue;
     }
 
-    const guild = client.guilds.cache.get(alert.guild_id)
-      || await client.guilds.fetch(alert.guild_id).catch(() => null);
-
-    if (!guild) {
-      continue;
-    }
-
-    const channel = guild.channels.cache.get(alert.channel_id)
-      || await guild.channels.fetch(alert.channel_id).catch(() => null);
-
-    if (!channel || typeof channel.send !== 'function') {
-      await store.deactivateAlert(alert.id);
-      console.log(`[alerts] deactivated alert ${alert.id}: channel ${alert.channel_id} unusable`);
-      continue;
-    }
-
-    try {
-      await channel.send({
-        content: alert.mention_role_id ? `<@&${alert.mention_role_id}>` : undefined,
-        embeds: [buildEmbed(alert, snapshot)],
-        allowedMentions: alert.mention_role_id ? { roles: [alert.mention_role_id] } : { parse: [] },
-      });
-
-      await store.setAlertState(alert.id, next, true);
-      fired += 1;
-    } catch (error) {
-      console.error(`[alerts] send failed for alert ${alert.id}: ${error.message}`);
-    }
+    messages.push(alone(keyOf(alert), () => send(client, alert, snapshot, next)));
   }
 
-  return { evaluated: alerts.length, fired };
+  return messages;
+}
+
+async function tick(client) {
+  // Only finding out what is due has to be alone. A message can take longer than the pause
+  // between two passes.
+  const messages = await alone('alerts', () => startDue(client));
+  await Promise.all(messages || []);
 }
 
 module.exports = { tick, currentState, shouldFire };

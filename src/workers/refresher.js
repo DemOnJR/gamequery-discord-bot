@@ -6,6 +6,8 @@ const templates = require('../lib/templates');
 const embeds = require('../lib/embeds');
 const entitlement = require('../lib/entitlement');
 const live = require('../commands/live');
+const { alone, briefly } = require('../lib/background');
+const { SURE_AFTER, REFUSED_RETRY_MINUTES, isGone, isRefused, nullIfGone } = require('../lib/discordErrors');
 const config = require('../config');
 
 /*
@@ -16,13 +18,15 @@ const config = require('../config');
     - A channel rename is limited to twice per ten minutes PER CHANNEL, and the
       limit is not returned as a normal 429 you can retry: the request simply
       hangs in a queue. So a rename is only spent when the rendered name is
-      actually different from the last one written.
+      actually different from the last one written, and no other is sent for the
+      same channel while one is waiting.
     - Editing a message has no such limit, but a message that has been deleted
-      returns 10008 forever. Rows are dropped after a few consecutive failures
-      rather than retried until the end of time.
-*/
+      returns 10008 forever. Such a row is dropped after a few of these answers
+      in a row rather than retried until the end of time.
 
-const DROP_AFTER_FAILURES = 5;
+  Nothing else drops a row. While Discord has trouble, or the bot may not change a
+  channel, the row stays: people set it up, and it goes on as soon as that is over.
+*/
 
 function dueForRefresh(lastUpdatedAt, refreshMinutes) {
   if (!lastUpdatedAt) {
@@ -49,16 +53,57 @@ function shouldWait(row, itsServers, snapshots, refreshMinutes) {
   return overdueMs < config.maxServerAgeSeconds * 1000;
 }
 
+/*
+  Whether Discord keeps refusing a row, so that asking every minute is pointless. The
+  database sets updated_at whenever a row changes, and counting a refusal changes it.
+*/
+function isResting(row) {
+  return row.fail_streak >= SURE_AFTER && !dueForRefresh(row.updated_at, REFUSED_RETRY_MINUTES);
+}
+
+/*
+  Changes one channel or message, unless its last change is still waiting.
+
+  Only refusals are counted, and only "it does not exist" drops the row, once Discord has
+  refused it several times in a row. A timeout, a server error or trouble of our own proves
+  nothing: the row is still due, so the next tick tries again.
+*/
+async function update(what, { change, count, drop }) {
+  const handle = async (error) => {
+    if (!isRefused(error)) {
+      throw error;
+    }
+
+    const streak = await count();
+    console.error(`[refresher] ${what} refused (${streak}): ${error.message}`);
+
+    if (isGone(error) && streak >= SURE_AFTER) {
+      await drop();
+      console.log(`[refresher] dropped ${what}: it was deleted`);
+    }
+  };
+
+  await briefly(
+    alone(what, () => change().catch(handle))
+      .catch((error) => console.error(`[refresher] ${what} has to wait: ${error.message}`))
+  );
+}
+
 async function refreshGuild(client, guildRow) {
   const guildId = guildRow.guild_id;
   const plan = await entitlement.getGuildPlan(guildId);
 
   const guild = client.guilds.cache.get(guildId)
-    || await client.guilds.fetch(guildId).catch(() => null);
+    || await client.guilds.fetch(guildId).catch(nullIfGone);
 
   if (!guild) {
     // The bot is no longer in this guild; stop doing work for it.
     await entitlement.markGuildLeft(guildId);
+    return;
+  }
+
+  if (guild.available === false) {
+    // Discord itself says that it has trouble with this guild right now.
     return;
   }
 
@@ -67,7 +112,7 @@ async function refreshGuild(client, guildRow) {
     Deleting would destroy configuration the moment a card expires; skipping
     means resubscribing brings everything back exactly as it was.
   */
-  const isDue = (row) => dueForRefresh(row.last_updated_at, plan.limits.refreshMinutes);
+  const isDue = (row) => dueForRefresh(row.last_updated_at, plan.limits.refreshMinutes) && !isResting(row);
   const counters = (await store.listCounters(guildId)).slice(0, plan.limits.counterChannels).filter(isDue);
   const messages = (await store.listStatusMessages(guildId)).slice(0, plan.limits.statusMessages).filter(isDue);
 
@@ -101,40 +146,29 @@ async function refreshCounters(guild, plan, counters, tracked, snapshots) {
       ? templates.renderServerTemplate(row.name_template, snapshots.get(target.address), target)
       : templates.renderTotalTemplate(row.name_template, snapshots, tracked);
 
-    if (name === row.last_rendered_name) {
+    if (name === row.last_rendered_name && !row.fail_streak) {
       // Nothing changed, so no rename is spent. Still stamp the row so the
-      // next tick does not recompute it immediately.
+      // next tick does not recompute it immediately. After a refusal one is
+      // spent anyway, because only Discord knows whether it works again.
       await store.touchCounter(row.id, name);
       continue;
     }
 
-    const channel = guild.channels.cache.get(row.channel_id)
-      || await guild.channels.fetch(row.channel_id).catch(() => null);
+    await update(`counter ${row.channel_id}`, {
+      change: async () => {
+        const channel = guild.channels.cache.get(row.channel_id)
+          || await guild.channels.fetch(row.channel_id);
 
-    if (!channel) {
-      const streak = await store.failCounter(row.id);
-      if (streak >= DROP_AFTER_FAILURES) {
-        await store.dropCounter(row.id);
-        console.log(`[refresher] dropped counter ${row.id}: channel ${row.channel_id} gone`);
-      }
-      continue;
-    }
+        await channel.setName(name, 'GameQuery live player count');
+        await store.touchCounter(row.id, name);
 
-    try {
-      await channel.setName(name, 'GameQuery live player count');
-      await store.touchCounter(row.id, name);
-
-      if (config.debug) {
-        console.log(`[refresher] renamed ${row.channel_id} to "${name}"`);
-      }
-    } catch (error) {
-      const streak = await store.failCounter(row.id);
-      console.error(`[refresher] rename failed for ${row.channel_id} (${streak}): ${error.message}`);
-
-      if (streak >= DROP_AFTER_FAILURES) {
-        await store.dropCounter(row.id);
-      }
-    }
+        if (config.debug) {
+          console.log(`[refresher] renamed ${row.channel_id} to "${name}"`);
+        }
+      },
+      count: () => store.failCounter(row.id),
+      drop: () => store.dropCounter(row.id),
+    });
   }
 }
 
@@ -181,41 +215,18 @@ async function refreshMessages(guild, plan, messages, tracked, snapshots) {
       continue;
     }
 
-    const channel = guild.channels.cache.get(row.channel_id)
-      || await guild.channels.fetch(row.channel_id).catch(() => null);
+    await update(`live message ${row.message_id}`, {
+      change: async () => {
+        const channel = guild.channels.cache.get(row.channel_id)
+          || await guild.channels.fetch(row.channel_id);
+        const message = await channel.messages.fetch(row.message_id);
 
-    if (!channel || typeof channel.messages?.fetch !== 'function') {
-      const streak = await store.failStatusMessage(row.id);
-      if (streak >= DROP_AFTER_FAILURES) {
-        await store.dropStatusMessage(row.id);
-      }
-      continue;
-    }
-
-    const message = await channel.messages.fetch(row.message_id).catch(() => null);
-
-    if (!message) {
-      const streak = await store.failStatusMessage(row.id);
-      if (streak >= DROP_AFTER_FAILURES) {
-        await store.dropStatusMessage(row.id);
-        console.log(`[refresher] dropped live message ${row.id}: message gone`);
-      }
-      continue;
-    }
-
-    // Building the message can throw as well (a graph render), and one bad
-    // message must not stop the rest of the guild.
-    try {
-      await message.edit(await buildMessage(guild, plan, row, target, tracked, snapshots));
-      await store.touchStatusMessage(row.id);
-    } catch (error) {
-      const streak = await store.failStatusMessage(row.id);
-      console.error(`[refresher] live message ${row.message_id} failed (${streak}): ${error.message}`);
-
-      if (streak >= DROP_AFTER_FAILURES) {
-        await store.dropStatusMessage(row.id);
-      }
-    }
+        await message.edit(await buildMessage(guild, plan, row, target, tracked, snapshots));
+        await store.touchStatusMessage(row.id);
+      },
+      count: () => store.failStatusMessage(row.id),
+      drop: () => store.dropStatusMessage(row.id),
+    });
   }
 }
 
@@ -224,7 +235,8 @@ async function tick(client) {
 
   for (const guildRow of guilds) {
     try {
-      await refreshGuild(client, guildRow);
+      // The last run may still be busy with this guild. Both would write the same values.
+      await alone(`guild ${guildRow.guild_id}`, () => refreshGuild(client, guildRow));
     } catch (error) {
       console.error(`[refresher] guild ${guildRow.guild_id} failed: ${error.message}`);
     }

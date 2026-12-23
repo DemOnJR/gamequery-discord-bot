@@ -519,6 +519,7 @@ const entitlement = require('../src/lib/entitlement');
 const shared = require('../src/commands/shared');
 const sampler = require('../src/workers/sampler');
 const refresher = require('../src/workers/refresher');
+const reportWorker = require('../src/workers/reports');
 
 const ADDRESS = '203.0.113.10:27015';
 const SERVER = { server_id: 7, address: ADDRESS, game: 'counterstrike16', label: 'Test server' };
@@ -568,10 +569,16 @@ function createWorld(answer) {
   const world = {
     answer,
     requests: 0,
+    // Discord does what it is asked, unless this throws.
+    discord: () => {},
+    asked: 0,
+    left: false,
     pings: [],
     renames: [],
+    edits: 0,
     samples: [],
-    alert: { ...SERVER, id: 1, guild_id: 'g', channel_id: 'c', alert_type: 'offline', last_state: 'up' },
+    alert: { ...SERVER, id: 1, guild_id: 'g', channel_id: 'c', alert_type: 'offline', last_state: 'up', is_active: true },
+    moreAlerts: [],
     counter: {
       id: 1,
       channel_id: 'c',
@@ -579,59 +586,120 @@ function createWorld(answer) {
       name_template: '{dot} {players}/{maxplayers}',
       last_rendered_name: '🟢 12/32',
       last_updated_at: ago(3),
+      fail_streak: 0,
     },
+    message: null,
+    report: null,
+  };
+
+  const ask = (work) => async (given) => {
+    world.asked += 1;
+    world.discord();
+    return work(given);
   };
 
   const channel = {
-    send: async (message) => world.pings.push(message.embeds[0].data.title),
-    setName: async (name) => world.renames.push(name),
+    manageable: true,
+    permissionsFor: () => ({ has: () => true }),
+    send: ask((message) => {
+      world.pings.push(message.embeds[0].data.title);
+      return { id: 'm' };
+    }),
+    setName: ask((name) => world.renames.push(name)),
+    messages: { fetch: ask(() => ({ edit: ask(() => { world.edits += 1; }) })) },
   };
-  const guild = { id: 'g', name: 'Test', channels: { cache: new Map([['c', channel]]) } };
-  Object.assign(world, { channel, guild, client: { guilds: { cache: new Map([['g', guild]]) } } });
+  const guild = {
+    id: 'g',
+    name: 'Test',
+    members: { me: { id: 'bot', permissions: { has: () => true } } },
+    roles: { everyone: { id: 'everyone' } },
+    channels: { cache: new Map([['c', channel]]), fetch: ask(() => channel) },
+  };
+  const guilds = { cache: new Map([['g', guild]]), fetch: ask(() => guild) };
+  Object.assign(world, { channel, guild, client: { guilds } });
 
   source.fetchRaw = async () => {
     world.requests += 1;
     return world.answer();
   };
 
-  db.rows = async (sql) => (sql.includes('FROM discord_alerts') ? [world.alert] : []);
+  // Reading a row gives a copy, which is out of date as soon as somebody changes the row.
+  const listed = (rows) => rows.filter(Boolean).map((row) => ({ ...row }));
+  const allAlerts = () => [world.alert, ...world.moreAlerts];
+  const alertOf = (id) => allAlerts().find((alert) => alert.id === id);
+
+  db.rows = async (sql) => {
+    if (!sql.includes('FROM discord_alerts')) {
+      return [];
+    }
+
+    return listed(allAlerts().filter((alert) => alert.is_active || !sql.includes('is_active = TRUE')));
+  };
   // One of everything, and no history yet.
   db.one = async () => ({ total: 1, current_avg: 0, previous_avg: 0, peak: 0, samples: 0, online_samples: 0 });
   db.query = async () => ({ rowCount: 0 });
   history.recordSamples = async (entries) => world.samples.push(...entries);
+  entitlement.markGuildLeft = async () => { world.left = true; };
+
+  const touch = (row, more) => Object.assign(row, { last_updated_at: ago(0), fail_streak: 0 }, more);
+  const refuse = (row) => Object.assign(row, { fail_streak: row.fail_streak + 1, updated_at: ago(0) }).fail_streak;
 
   Object.assign(store, {
     allActiveTrackedServers: async () => [SERVER],
     listTracked: async () => [{ ...SERVER, id: 1 }],
+    getTracked: async () => ({ ...SERVER, id: 1 }),
     guildsWithWork: async () => [{ guild_id: 'g' }],
-    listCounters: async () => [world.counter],
-    listStatusMessages: async () => [],
+    listCounters: async () => listed([world.counter]),
+    touchCounter: async (id, name) => { touch(world.counter, { last_rendered_name: name }); },
+    failCounter: async () => refuse(world.counter),
+    dropCounter: async () => { world.counter = null; },
+    listStatusMessages: async () => listed([world.message]),
+    touchStatusMessage: async () => { touch(world.message); },
+    failStatusMessage: async () => refuse(world.message),
+    dropStatusMessage: async () => { world.message = null; },
     setAlertState: async (id, state, fired) => {
-      Object.assign(world.alert, { last_state: state }, fired && { last_fired_at: ago(0) });
+      Object.assign(alertOf(id), { last_state: state }, fired && { last_fired_at: ago(0) });
     },
-    touchCounter: async (id, name) => {
-      Object.assign(world.counter, { last_rendered_name: name, last_updated_at: ago(0) });
-    },
+    deactivateAlert: async (id) => { alertOf(id).is_active = false; },
+    dueReports: async () => listed([world.report]),
+    markReportSent: async () => { world.report = null; },
   });
 
   return world;
 }
 
-// The alerts run every two minutes.
-async function runAlerts(world, passes) {
-  for (let i = 0; i < passes; i += 1) {
-    await alerts.tick(world.client);
-    wait(2);
+// Runs a job again and again. What it writes about trouble is left out, there is a lot of it.
+async function repeat(job, world, times, minutes) {
+  const { error } = console;
+  console.error = () => {};
+
+  try {
+    for (let i = 0; i < times; i += 1) {
+      await job.tick(world.client);
+      wait(minutes);
+    }
+  } finally {
+    console.error = error;
   }
 }
 
-async function runCommand(world, name) {
+// The alerts run every two minutes and the refresher every minute.
+const runAlerts = (world, passes) => repeat(alerts, world, passes, 2);
+const runRefresher = (world, minutes) => repeat(refresher, world, minutes, 1);
+
+let commandsRun = 0;
+
+async function runCommand(world, name, sub) {
   let answer;
   const keep = async (message) => { answer = message; };
 
+  commandsRun += 1;
   await commands.get(name).execute({
+    id: String(commandsRun),
     guild: world.guild,
     guildId: world.guild.id,
+    user: { tag: 'someone' },
+    options: { getSubcommand: () => sub, getString: () => null, getChannel: () => world.channel },
     inGuild: () => true,
     memberPermissions: { has: () => true },
     deferReply: async () => {},
@@ -791,6 +859,371 @@ check('nothing is requested while no counter is due', async () => {
   assert.strictEqual(world.requests, 0);
 });
 
+// --- Trouble at Discord -----------------------------------------------------
+
+/*
+  The bot may only forget what was really deleted. These checks give the same loops every
+  kind of answer that Discord has.
+*/
+
+const { DiscordAPIError, HTTPError, PermissionFlagsBits } = require('discord.js');
+
+const refusal = (status, code, message) => () => {
+  throw new DiscordAPIError({ code, message }, code, status, 'PATCH', 'https://discord.test', {});
+};
+
+const UNKNOWN_CHANNEL = refusal(404, 10003, 'Unknown Channel');
+const UNKNOWN_GUILD = refusal(404, 10004, 'Unknown Guild');
+const UNKNOWN_MESSAGE = refusal(404, 10008, 'Unknown Message');
+const MISSING_PERMISSIONS = refusal(403, 50013, 'Missing Permissions');
+
+const TROUBLE = {
+  'answers with a server error': () => {
+    throw new HTTPError(503, 'Service Unavailable', 'PATCH', 'https://discord.test', {});
+  },
+  'does not answer in time': () => {
+    throw new DOMException('This operation was aborted', 'AbortError');
+  },
+  'cannot be reached': () => {
+    throw Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+  },
+};
+
+// The server just went down, so the counter, the live message, the alert and the report are all due.
+function createDueWorld() {
+  const world = createWorld(about(API.down));
+
+  world.message = { id: 1, channel_id: 'c', message_id: 'm', tracked_server_id: 1, mode: 'status', last_updated_at: ago(3), fail_streak: 0 };
+  world.report = { id: 1, guild_id: 'g', channel_id: 'c', cadence: 'daily' };
+  return world;
+}
+
+// As after a restart, when the bot has to ask for the channel first.
+const forgetChannels = (world) => world.guild.channels.cache.clear();
+
+// Lets everything go on that waits neither for a timer nor for Discord.
+async function settle() {
+  for (let i = 0; i < 10; i += 1) {
+    await new Promise((resolve) => { setImmediate(resolve); });
+  }
+}
+
+// Runs something without the pauses the bot makes while it waits for Discord.
+async function withoutPauses(work) {
+  const { setTimeout: real } = global;
+  global.setTimeout = (fn) => real(fn, 0);
+
+  try {
+    await work();
+  } finally {
+    global.setTimeout = real;
+  }
+}
+
+Object.entries(TROUBLE).forEach(([trouble, fail]) => {
+  check(`a counter and a live message are kept while Discord ${trouble}`, async () => {
+    const world = createDueWorld();
+    const { counter, message } = world;
+
+    world.discord = fail;
+    await runRefresher(world, 30);
+    forgetChannels(world);
+    await runRefresher(world, 30);
+    assert.ok(world.counter === counter && world.message === message, 'one was forgotten');
+    assert.deepStrictEqual([counter.fail_streak, message.fail_streak], [0, 0]);
+
+    world.discord = () => {};
+    await runRefresher(world, 1);
+    assert.deepStrictEqual([world.renames, world.edits], [['🔴 --/?'], 1]);
+  });
+});
+
+Object.entries({ ...TROUBLE, 'does not let the bot in': MISSING_PERMISSIONS }).forEach(([trouble, fail]) => {
+  check(`an alert and a report are sent later when Discord ${trouble}`, async () => {
+    const world = createDueWorld();
+    forgetChannels(world);
+
+    world.discord = fail;
+    await runAlerts(world, 10);
+    await reportWorker.tick(world.client);
+    assert.deepStrictEqual(world.pings, []);
+
+    world.discord = () => {};
+    await runAlerts(world, 1);
+    await reportWorker.tick(world.client);
+    assert.deepStrictEqual(world.pings, ['🔴 Test server went offline', 'Test · daily report']);
+  });
+});
+
+check('what was deleted on Discord is forgotten, but not after the first answer', async () => {
+  const world = createDueWorld();
+
+  world.discord = UNKNOWN_CHANNEL;
+  await runRefresher(world, 4);
+  assert.ok(world.counter && world.message, 'forgotten too early');
+  await runRefresher(world, 1);
+  assert.deepStrictEqual([world.counter, world.message], [null, null]);
+
+  forgetChannels(world);
+  await runAlerts(world, 1);
+  await reportWorker.tick(world.client);
+  assert.deepStrictEqual([world.alert.is_active, world.report], [false, null]);
+
+  const other = createDueWorld();
+  other.discord = UNKNOWN_MESSAGE;
+  await runRefresher(other, 5);
+  assert.strictEqual(other.message, null);
+});
+
+check('a counter and a live message the bot may not change are kept and rarely tried', async () => {
+  const world = createDueWorld();
+  const lists = async () => JSON.stringify([await runCommand(world, 'counter', 'list'), await runCommand(world, 'live', 'show')]);
+  const notes = async () => (await lists()).split('Discord does not let me change it').length - 1;
+
+  assert.strictEqual(await notes(), 0);
+
+  world.discord = MISSING_PERMISSIONS;
+  await runRefresher(world, 120);
+  assert.ok(world.counter && world.message, 'one was forgotten');
+  assert.ok(world.asked < 30, `${world.asked} tries in two hours`);
+  assert.strictEqual(await notes(), 2);
+
+  world.discord = () => {};
+  await runRefresher(world, 15);
+  assert.deepStrictEqual(world.renames, ['🔴 --/?']);
+  assert.ok(world.edits > 0, 'the live message still stands still');
+  assert.strictEqual(await notes(), 0);
+});
+
+check('a counter the bot may not change is noticed although its number goes back and forth', async () => {
+  const world = createDueWorld();
+  let requests = 0;
+
+  // Every other time the old name would be right again.
+  world.answer = () => {
+    requests += 1;
+    return about(requests % 2 === 0 ? API.up : API.down)();
+  };
+
+  world.discord = MISSING_PERMISSIONS;
+  await runRefresher(world, 30);
+  assert.ok(world.counter.fail_streak >= 5, `only ${world.counter.fail_streak} refusals counted`);
+
+  // Allowed again while the old name is right. Only asking Discord shows that it works.
+  world.answer = about(API.up);
+  world.discord = () => {};
+  await runRefresher(world, 20);
+  assert.strictEqual(world.counter.fail_streak, 0);
+});
+
+check('the list shows every alert and which ones are switched off, however many there are', async () => {
+  const world = createWorld(about(API.up));
+  const list = async () => (await runCommand(world, 'alert', 'list')).embeds[0].data.description;
+  const LONG = '1234567890123456789';
+
+  Object.assign(world.alert, { channel_id: LONG, mention_role_id: LONG, cooldown_minutes: 15 });
+  assert.doesNotMatch(await list(), /switched off/);
+
+  for (let id = 2; id <= 25; id += 1) {
+    world.moreAlerts.push({ ...world.alert, id, is_active: false });
+  }
+
+  const text = await list();
+  assert.strictEqual(text.match(/#\d+\*\*/g).length, 25);
+  assert.strictEqual(text.match(/· ⚠️ switched off/gu).length, 24);
+});
+
+check('nothing is asked about a guild that Discord has trouble with', async () => {
+  const world = createDueWorld();
+
+  world.guild.available = false;
+  forgetChannels(world);
+  world.discord = UNKNOWN_CHANNEL;
+  await runRefresher(world, 10);
+  await runAlerts(world, 5);
+  await reportWorker.tick(world.client);
+  assert.strictEqual(world.asked, 0);
+  assert.ok(world.counter && world.message && world.alert.is_active && world.report, 'something was forgotten');
+});
+
+check('a guild only counts as left when Discord says so', async () => {
+  const world = createDueWorld();
+  world.client.guilds.cache.clear();
+
+  world.discord = TROUBLE['answers with a server error'];
+  await runRefresher(world, 10);
+  assert.strictEqual(world.left, false);
+
+  world.discord = UNKNOWN_GUILD;
+  await runRefresher(world, 1);
+  assert.strictEqual(world.left, true);
+});
+
+check('a rename that has to wait is not queued twice and holds up nothing else', async () => {
+  const world = createDueWorld();
+  let finish;
+
+  world.channel.setName = (name) => {
+    world.renames.push(name);
+    return new Promise((resolve) => { finish = resolve; });
+  };
+
+  await withoutPauses(() => runRefresher(world, 5));
+  assert.deepStrictEqual([world.renames.length, world.edits], [1, 3]);
+
+  finish();
+  world.answer = about(API.up);
+  await withoutPauses(() => runRefresher(world, 3));
+  assert.deepStrictEqual(world.renames, ['🔴 --/?', '🟢 12/32']);
+});
+
+check('two runs at once write and send everything only once', async () => {
+  const world = createDueWorld();
+  const { setName } = world.channel;
+
+  world.channel.setName = async (name) => {
+    await new Promise((resolve) => { setTimeout(resolve, 20); });
+    return setName(name);
+  };
+
+  const twice = (job) => Promise.all([job.tick(world.client), job.tick(world.client)]);
+  await Promise.all([twice(refresher), twice(alerts), twice(reportWorker)]);
+  assert.deepStrictEqual([world.renames.length, world.edits], [1, 1]);
+  assert.deepStrictEqual(world.pings.sort(), ['Test · daily report', '🔴 Test server went offline']);
+});
+
+check('an alert that is still on its way is not sent again, and holds up no other', async () => {
+  const world = createWorld(about(API.down));
+  let tries = 0;
+
+  world.moreAlerts.push({ ...world.alert, id: 2, channel_id: 'stuck' });
+  world.guild.channels.cache.set('stuck', {
+    send: () => {
+      tries += 1;
+      return new Promise(() => {});
+    },
+  });
+
+  // A pass is only over once its messages are out, and one of them never is.
+  const startPass = async (answer) => {
+    world.answer = about(answer);
+    alerts.tick(world.client);
+    await settle();
+    wait(2);
+  };
+
+  await startPass(API.down);
+  await startPass(API.up);
+  await startPass(API.down);
+  assert.deepStrictEqual(world.pings, ['🔴 Test server went offline', '🔴 Test server went offline']);
+  assert.strictEqual(tries, 1);
+
+  // What never comes back does not keep its place for good.
+  world.guild.channels.cache.set('stuck', world.channel);
+  wait(60);
+  await startPass(API.down);
+  assert.strictEqual(world.pings.length, 3);
+});
+
+check('an alert that gets out while the next pass is starting is not sent again', async () => {
+  const world = createWorld(about(API.down));
+  const { send } = world.channel;
+  const { rows } = db;
+  let finish;
+
+  // Discord has the message, but its answer is still on its way.
+  world.channel.send = async (message) => {
+    await send(message);
+    await new Promise((resolve) => { finish = resolve; });
+  };
+
+  alerts.tick(world.client);
+  await settle();
+  wait(2);
+
+  // It arrives when the next pass has just read that this alert was not sent yet.
+  world.channel.send = send;
+  db.rows = async (sql) => {
+    const read = await rows(sql);
+    finish();
+    await settle();
+    return read;
+  };
+
+  await alerts.tick(world.client);
+  assert.deepStrictEqual(world.pings, ['🔴 Test server went offline']);
+  assert.strictEqual(world.alert.last_state, 'down');
+});
+
+check('Discord can tell a message that is sent again from a new one', async () => {
+  const world = createDueWorld();
+  const { report } = world;
+  const { send } = world.channel;
+  const nonces = [];
+
+  world.channel.send = (message) => {
+    nonces.push(message.enforceNonce && message.nonce);
+    return send(message);
+  };
+
+  // It may well have taken the first two, although the bot got no answer.
+  const sendLate = async (job) => {
+    world.discord = TROUBLE['does not answer in time'];
+    await repeat(job, world, 2, 2);
+    world.discord = () => {};
+    await repeat(job, world, 1, 2);
+  };
+
+  await sendLate(alerts);
+  await sendLate(reportWorker);
+
+  // The same words again, but this time they are news.
+  world.answer = about(API.up);
+  await runAlerts(world, 1);
+  world.answer = about(API.down);
+  await runAlerts(world, 1);
+  world.report = { ...report, last_sent_at: ago(0) };
+  await reportWorker.tick(world.client);
+
+  for (const kind of ['status', 'list', 'graph', 'status', 'list', 'graph']) {
+    await runCommand(world, 'live', kind);
+  }
+
+  // The same letter stands for the same nonce.
+  const different = [...new Set(nonces)];
+  const letters = nonces.map((nonce) => 'abcdefghij'[different.indexOf(nonce)]).join('');
+  assert.strictEqual(letters, 'aaabbbcdefghij');
+  assert.ok(different.every((nonce) => /^[0-9a-f]{1,25}$/.test(nonce)), 'Discord takes 25 characters at most');
+});
+
+check('the bot may rename the voice counter it creates, and says so when it may not', async () => {
+  const world = createWorld(about(API.up));
+  const attached = [];
+  let made;
+
+  world.guild.channels.create = async (options) => {
+    made = options;
+    return { id: 'new' };
+  };
+  store.addCounter = async ({ channelId }) => { attached.push(channelId); };
+
+  await runCommand(world, 'counter', 'create');
+  assert.deepStrictEqual(attached, ['new']);
+  assert.deepStrictEqual(made.permissionOverwrites, [
+    { id: 'everyone', deny: [PermissionFlagsBits.Connect] },
+    { id: 'bot', allow: [PermissionFlagsBits.Connect] },
+  ]);
+
+  world.channel.manageable = false;
+  assert.match(await runCommand(world, 'counter', 'attach'), /I may not rename/);
+
+  world.guild.members.me.permissions.has = (needed) => ![needed].flat().includes(PermissionFlagsBits.Connect);
+  assert.match(await runCommand(world, 'counter', 'create'), /I need .*Connect/);
+  assert.deepStrictEqual(attached, ['new']);
+});
+
+// --- A bot you run yourself -------------------------------------------------
+
 check('a bot you run yourself has every feature in every Discord', async () => {
   const rows = [{ guild_id: 'g' }, { guild_id: 'h' }];
   assert.deepStrictEqual(await entitlement.onlyPro(rows), rows);
@@ -831,10 +1264,22 @@ check('the games catalogue loads and searches', () => {
 
 // --- Result -----------------------------------------------------------------
 
+let current = null;
+
+// Node simply stops when a check waits for something that never comes. That is no success.
+process.exitCode = 1;
+process.on('exit', () => {
+  if (current) {
+    console.log(`FAIL ${current}: it never came to an end.`);
+  }
+});
+
 (async () => {
   let failed = 0;
 
   for (const { name, fn } of checks) {
+    current = name;
+
     try {
       await fn();
       console.log(`ok   ${name}`);
@@ -844,10 +1289,13 @@ check('the games catalogue loads and searches', () => {
     }
   }
 
+  current = null;
+
   if (failed > 0) {
     console.error(`\n${failed} check(s) failed.`);
     process.exit(1);
   }
 
   console.log('\nAll checks passed.');
+  process.exitCode = 0;
 })();

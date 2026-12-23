@@ -24,6 +24,15 @@ const CHANNEL_TYPE = {
   text: ChannelType.GuildText,
 };
 
+// Everything that has a fixed place in the channel list, so no threads.
+const ATTACHABLE_TYPES = [
+  ...Object.values(CHANNEL_TYPE),
+  ChannelType.GuildAnnouncement,
+  ChannelType.GuildStageVoice,
+  ChannelType.GuildForum,
+  ChannelType.GuildMedia,
+];
+
 const data = new SlashCommandBuilder()
   .setName('counter')
   .setDescription('Channels whose name is the live player count')
@@ -48,6 +57,7 @@ const data = new SlashCommandBuilder()
     .addChannelOption((option) => option
       .setName('channel')
       .setDescription('Channel to rename on every refresh')
+      .addChannelTypes(...ATTACHABLE_TYPES)
       .setRequired(true))
     .addStringOption((option) => option
       .setName('server')
@@ -150,20 +160,29 @@ async function resolveTemplate(interaction, plan, aggregate) {
   return { ok: true, template: validation.template };
 }
 
-function canManageChannels(interaction) {
+/*
+  Discord lets nobody rename a voice channel that they may not join. So the bot needs
+  Connect for one, although it never joins.
+*/
+function canManageChannels(interaction, kind) {
   const me = interaction.guild.members.me;
-  return Boolean(me && me.permissions.has(PermissionFlagsBits.ManageChannels));
+  const needed = kind === 'voice'
+    ? [PermissionFlagsBits.ManageChannels, PermissionFlagsBits.Connect]
+    : [PermissionFlagsBits.ManageChannels];
+
+  return Boolean(me && me.permissions.has(needed));
 }
 
 async function handleCreate(interaction) {
   await interaction.deferReply({ flags: shared.EPHEMERAL });
 
   const plan = await shared.getPlan(interaction);
+  const kind = interaction.options.getString('kind') || 'voice';
 
-  if (!canManageChannels(interaction)) {
-    await interaction.editReply(
-      'I need the **Manage Channels** permission to create and rename a counter channel. Grant it and run this again.'
-    );
+  if (!canManageChannels(interaction, kind)) {
+    await interaction.editReply(kind === 'voice'
+      ? 'I need the **Manage Channels** and **Connect** permissions to create and rename a voice channel. Grant them and run this again.'
+      : 'I need the **Manage Channels** permission to create and rename a counter channel. Grant it and run this again.');
     return;
   }
 
@@ -196,7 +215,6 @@ async function handleCreate(interaction) {
     return;
   }
 
-  const kind = interaction.options.getString('kind') || 'voice';
   const tracked = await store.listTracked(interaction.guildId);
   const snapshots = await servers.getSnapshots(tracked.map((row) => ({ game: row.game, address: row.address })));
 
@@ -212,13 +230,17 @@ async function handleCreate(interaction) {
       type: CHANNEL_TYPE[kind] || ChannelType.GuildVoice,
       reason: `GameQuery counter created by ${interaction.user.tag}`,
       // A voice counter is a label, not a room: denying Connect stops members
-      // joining an empty channel that exists only to display a number.
+      // joining an empty channel that exists only to display a number. The bot
+      // is a member too, and without Connect it could never rename the channel.
       permissionOverwrites: kind === 'voice'
-        ? [{ id: interaction.guild.roles.everyone.id, deny: [PermissionFlagsBits.Connect] }]
+        ? [
+          { id: interaction.guild.roles.everyone.id, deny: [PermissionFlagsBits.Connect] },
+          { id: interaction.guild.members.me.id, allow: [PermissionFlagsBits.Connect] },
+        ]
         : undefined,
     });
   } catch (error) {
-    await interaction.editReply(`Discord refused to create the channel: ${error.message}`);
+    await interaction.editReply(`I could not create the channel: ${error.message}`);
     return;
   }
 
@@ -251,8 +273,10 @@ async function handleAttach(interaction) {
   const plan = await shared.getPlan(interaction);
   const channel = interaction.options.getChannel('channel', true);
 
-  if (!canManageChannels(interaction)) {
-    await interaction.editReply('I need the **Manage Channels** permission to rename that channel.');
+  if (!channel.manageable) {
+    await interaction.editReply(
+      `I may not rename ${channel}. I need **View Channel** and **Manage Channels** there, and **Connect** as well if it is a voice channel.`
+    );
     return;
   }
 
@@ -348,7 +372,8 @@ async function handleList(interaction) {
     const last = row.last_updated_at
       ? embeds.relativeTime(new Date(row.last_updated_at))
       : 'not yet';
-    return `<#${row.channel_id}> · ${scope}\n \`${row.name_template}\` · updated ${last}`;
+    return `<#${row.channel_id}> · ${scope}\n \`${row.name_template}\` · updated ${last}`
+      + shared.refusedNote(row, 'View Channel, Manage Channels or, for voice, Connect');
   });
 
   const embed = new EmbedBuilder()

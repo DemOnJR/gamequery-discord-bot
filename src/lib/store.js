@@ -133,9 +133,13 @@ async function touchCounter(id, renderedName) {
   );
 }
 
+// A row can be refused for years, and the column only holds small numbers.
 async function failCounter(id) {
   const row = await db.one(
-    'UPDATE discord_counter_channels SET fail_streak = fail_streak + 1 WHERE id = $1 RETURNING fail_streak',
+    `UPDATE discord_counter_channels
+     SET fail_streak = LEAST(fail_streak + 1, 1000)
+     WHERE id = $1
+     RETURNING fail_streak`,
     [Number(id)]
   );
 
@@ -200,7 +204,10 @@ async function touchStatusMessage(id) {
 
 async function failStatusMessage(id) {
   const row = await db.one(
-    'UPDATE discord_status_messages SET fail_streak = fail_streak + 1 WHERE id = $1 RETURNING fail_streak',
+    `UPDATE discord_status_messages
+     SET fail_streak = LEAST(fail_streak + 1, 1000)
+     WHERE id = $1
+     RETURNING fail_streak`,
     [Number(id)]
   );
 

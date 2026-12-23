@@ -35,12 +35,13 @@ async function proFirst(rows) {
   return rows.slice().sort((a, b) => guilds.has(b.guild_id) - guilds.has(a.guild_id));
 }
 
+// Discord does not tell the name of a guild it has trouble with. The known one stays then.
 async function ensureGuild(guild) {
   await db.query(
     `INSERT INTO discord_guilds (guild_id, guild_name, joined_at, left_at)
      VALUES ($1, $2, NOW(), NULL)
      ON CONFLICT (guild_id) DO UPDATE
-       SET guild_name = EXCLUDED.guild_name,
+       SET guild_name = COALESCE(NULLIF(EXCLUDED.guild_name, ''), discord_guilds.guild_name),
            left_at = NULL`,
     [String(guild.id), String(guild.name || '').slice(0, 255)]
   );

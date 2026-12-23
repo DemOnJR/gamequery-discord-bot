@@ -8,6 +8,7 @@ const embeds = require('../lib/embeds');
 const history = require('../lib/history');
 const chart = require('../lib/chart');
 const games = require('../lib/games');
+const { once } = require('../lib/once');
 
 const data = new SlashCommandBuilder()
   .setName('live')
@@ -147,7 +148,7 @@ async function handleStatus(interaction) {
   const embed = embeds.serverEmbed(snapshot, { game: tracked.game });
   embed.setFooter({ text: `Updates every ${plan.limits.refreshMinutes} min - gamequery.dev` });
 
-  const message = await channel.send({ embeds: [embed] });
+  const message = await channel.send({ embeds: [embed], ...once('live', interaction.id) });
 
   await store.addStatusMessage({
     guildId: interaction.guildId,
@@ -191,7 +192,7 @@ async function handleList(interaction) {
     title: `${interaction.guild.name} servers`,
   });
 
-  const message = await channel.send({ embeds: [embed] });
+  const message = await channel.send({ embeds: [embed], ...once('live', interaction.id) });
 
   await store.addStatusMessage({
     guildId: interaction.guildId,
@@ -304,7 +305,7 @@ async function handleGraph(interaction) {
 
   const snapshot = await servers.getSnapshot(tracked.address, tracked.game);
   const payload = await buildGraphMessage(tracked, snapshot, rangeKey, plan);
-  const message = await channel.send(payload);
+  const message = await channel.send({ ...payload, ...once('live', interaction.id) });
 
   await store.addStatusMessage({
     guildId: interaction.guildId,
@@ -347,7 +348,8 @@ async function handleShow(interaction) {
   const lines = messages.map((row) => {
     const scope = row.tracked_server_id ? (row.label || row.address) : 'all tracked servers';
     const last = row.last_updated_at ? embeds.relativeTime(new Date(row.last_updated_at)) : 'not yet';
-    return `<#${row.channel_id}> · ${row.mode} · ${scope}\n \`${row.message_id}\` · updated ${last}`;
+    return `<#${row.channel_id}> · ${row.mode} · ${scope}\n \`${row.message_id}\` · updated ${last}`
+      + shared.refusedNote(row, 'View Channel, Read Message History, Embed Links or, for a graph, Attach Files');
   });
 
   const embed = new EmbedBuilder()
