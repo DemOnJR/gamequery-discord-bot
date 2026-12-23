@@ -41,8 +41,8 @@ average, the peak, and how often the server actually answered.
 **Uptime.** Availability over time, with incidents grouped and timed. A bucket
 with no samples is drawn as "no data", never as an outage.
 
-**Alerts.** A ping when a server goes offline, comes back, fills up, empties,
-changes map, or crosses a player count you choose. Role mentions and per-alert
+**Alerts.** A ping when a server goes offline, comes back, fills up, changes
+map, or crosses a player count you choose. Role mentions and per-alert
 cooldowns included.
 
 **Scheduled reports.** A daily or weekly digest: servers ranked by peak,
@@ -72,7 +72,7 @@ twelve commands to memorise.
 | `/live status \| list \| graph \| remove \| show` | Messages that rewrite themselves |
 | `/graph players \| compare \| peak` | Player count over time, several servers, hour-of-day |
 | `/uptime` | Availability and the incident list |
-| `/alert add \| remove \| list` | Offline, online, full, empty, map change, thresholds |
+| `/alert add \| remove \| list` | Offline, online, full, map change, thresholds |
 | `/report add \| remove \| list \| preview` | Scheduled daily or weekly digests |
 | `/players` | Live player list with scores |
 | `/export` | Raw history as CSV |
@@ -97,9 +97,10 @@ server reading comes from the gamequery.dev API, which is what lets it cover
 getting your IP rate-limited by a game server. Without a key it will refuse to
 start rather than run and report every server as unknown.
 
-A free key allows 1440 requests a day. The bot batches up to 1000 servers into
-one request, so a five-minute poll costs 288 requests a day no matter how many
-servers you track.
+A free key allows 1440 requests a day. The bot asks for up to 1000 servers in one
+request and shares the answer between its background loops. For up to 1000 servers
+that comes to fewer than 800 requests a day, however many Discords it is in, and
+leaves the rest for the commands people run.
 
 ### With Docker
 
@@ -154,7 +155,6 @@ Everything is environment variables. Only the first four are required.
 | `DATABASE_URL` | — | Postgres connection string |
 | `DATABASE_SSL` | `false` | Set `true` for a managed Postgres |
 | `GAMEQUERY_API_URL` | `https://api.gamequery.dev` | API host |
-| `PLAN_MODE` | `unlimited` | `unlimited` unlocks everything. Leave it alone |
 | `FONT_DIR` | `/usr/share/fonts/dejavu` | Where DejaVu lives |
 | `SAMPLER_INTERVAL_MINUTES` | `5` | How often history is sampled |
 | `PRO_REFRESH_MINUTES` | `2` | How often counters and live messages refresh |
@@ -201,6 +201,9 @@ Things worth knowing if you plan to modify it:
 - **An unreachable server renders as `--`, never `0`.** Telling members a
   server is empty is a different and more damaging claim than telling them it
   cannot be reached.
+- **Missing data is not downtime.** When the API cannot be reached, nobody is
+  alerted and no outage is recorded. Counters and live messages keep their last
+  value for about ten minutes before they say that there is no data.
 - **Run one instance.** Two on the same token would both rename channels and
   could double-post alerts.
 

@@ -1,6 +1,7 @@
 'use strict';
 
 const db = require('./db');
+const store = require('./store');
 const source = require('./source');
 const games = require('./games');
 const config = require('../config');
@@ -50,8 +51,7 @@ function validateAddress(value) {
 
   History is keyed on gq_servers.id rather than on a guild, so two Discord
   servers watching the same address share one history and it survives an
-  untrack. It is the bot's own table rather than the platform's `servers`
-  table, which is what lets a self-hosted copy work against its own database.
+  untrack.
 */
 async function ensureTracked(gameId, address) {
   const game = String(gameId);
@@ -69,9 +69,8 @@ async function ensureTracked(gameId, address) {
     [game, normalized]
   );
 
-  // Registers the address with GameQuery so it starts being checked. In api
-  // mode this is POST /v1/post/fetch, which auto-registers; in direct mode it
-  // is an insert into the platform's servers table.
+  // Asking about an address for the first time is also what registers it with
+  // GameQuery, so it starts being checked.
   await source.fetchRaw([{ game, address: normalized }]).catch((error) => {
     console.error(`[servers] could not register ${normalized}: ${error.message}`);
   });
@@ -100,9 +99,17 @@ function toInt(value) {
 /*
   Normalises one raw payload into the shape the rest of the bot uses.
 
-  `online` means "we have a fresh successful query", not "the row says online".
-  A payload that stopped updating an hour ago is reported as stale, so a counter
-  channel never freezes on an old number while claiming to be live.
+  At most one of these is true:
+
+    online       there is a fresh reading
+    offline      GameQuery checked the server and it does not answer
+    stale        it used to answer, but there is no fresh reading
+    unavailable  no data about it could be fetched
+
+  None of them means that the server has not been checked yet.
+
+  Only `offline` says that a server is down. A gap in the data is kept apart from
+  it on purpose, because it must never alert anyone or count as downtime.
 */
 function buildSnapshot(address, payload, game) {
   const snapshot = {
@@ -120,24 +127,25 @@ function buildSnapshot(address, payload, game) {
     playerNames: [],
     updatedAt: null,
     online: false,
+    offline: false,
     stale: false,
-    known: Boolean(payload),
+    unavailable: false,
+    known: false,
     lastOnlineAt: null,
     lastProbeAt: null,
-    errorName: null,
   };
 
   if (!payload || typeof payload !== 'object') {
+    snapshot.unavailable = true;
     return snapshot;
   }
 
-  // directSource attaches this when Redis has no payload but the platform row
-  // still knows something. The API never sends it.
-  const platform = payload._platform;
-  if (platform) {
-    snapshot.lastProbeAt = platform.lastProbeAt ? new Date(platform.lastProbeAt) : null;
-    snapshot.lastOnlineAt = platform.lastOnlineAt ? new Date(platform.lastOnlineAt) : null;
-    snapshot.errorName = platform.errorName || null;
+  // Sent for every address, with or without a reading. When it is missing the
+  // API could not look the server up, which says nothing about the server.
+  const checks = payload._updater && typeof payload._updater === 'object' ? payload._updater : null;
+  if (checks) {
+    snapshot.lastProbeAt = parseUpdatedAt(checks.last_probe_at);
+    snapshot.lastOnlineAt = parseUpdatedAt(checks.last_online_at);
   }
 
   const updatedAt = parseUpdatedAt(payload.updated);
@@ -189,12 +197,38 @@ function buildSnapshot(address, payload, game) {
     })
     .filter((player) => player && player.name !== '');
 
-  // A payload with no timestamp and no name has never been answered.
-  snapshot.known = Boolean(updatedAt || payload.name || platform);
+  // `unknown` stands for a server that never answered. Once it has been checked
+  // that is an answer too: nothing is running there.
+  const status = checks ? String(checks.status || '').toLowerCase() : '';
+  const neverAnswered = status === 'unknown' && Boolean(snapshot.lastProbeAt) && !snapshot.lastOnlineAt;
+
   snapshot.online = fresh;
-  snapshot.stale = Boolean(updatedAt) && !fresh;
+  snapshot.offline = !fresh && (status === 'offline' || neverAnswered);
+  snapshot.stale = !fresh && !snapshot.offline && Boolean(updatedAt || snapshot.lastOnlineAt);
+  snapshot.unavailable = !checks && !updatedAt;
+  snapshot.known = Boolean(updatedAt || snapshot.lastProbeAt || snapshot.lastOnlineAt);
 
   return snapshot;
+}
+
+// Whether it is certain that the server is up or down.
+function isDefinite(snapshot) {
+  return Boolean(snapshot && (snapshot.online || snapshot.offline));
+}
+
+/*
+  Whether there is no data right now although there was some a moment ago. That
+  usually passes within a minute, so nobody has to be told about it.
+*/
+function isShortGap(snapshot) {
+  if (!snapshot || isDefinite(snapshot)) {
+    return false;
+  }
+
+  const lastAnswer = Math.max(Number(snapshot.updatedAt), Number(snapshot.lastOnlineAt));
+
+  return snapshot.unavailable
+    || (snapshot.stale && Date.now() - lastAnswer < config.maxServerAgeSeconds * 1000);
 }
 
 /*
@@ -243,8 +277,8 @@ async function getSnapshots(items) {
   try {
     raw = await source.fetchRaw(resolvable);
   } catch (error) {
-    // A source outage degrades to "unknown", never to a wrong number.
-    console.error(`[servers] source fetch failed: ${error.message}`);
+    // Without an answer every server is "unavailable", never offline.
+    console.error(`[servers] could not fetch live data: ${error.message}`);
   }
 
   entries.forEach((entry) => {
@@ -252,14 +286,58 @@ async function getSnapshots(items) {
   });
 
   await rememberLastSeen(entries, result).catch(() => {});
+  await fillNames(result).catch(() => {});
 
   return result;
 }
 
+let shared = null;
+
+function readAllTracked() {
+  const reading = {
+    at: Date.now(),
+    snapshots: store.allActiveTrackedServers().then(getSnapshots),
+  };
+
+  // Only a database error ends up here, and the next caller should try again.
+  reading.snapshots.catch(() => {
+    if (shared === reading) {
+      shared = null;
+    }
+  });
+
+  shared = reading;
+  return reading.snapshots;
+}
+
 /*
-  Keeps a denormalised copy of the last known name and map on gq_servers, so a
-  server that is currently unreachable can still be labelled in a list rather
-  than shown as a bare ip:port.
+  Live state for the background loops, taken from one reading of every tracked
+  server that all of them share for a short time.
+
+  The loops look at the same servers every minute or two. If each of them asked
+  on its own, a single Discord would use up the daily requests of a free API key.
+  A failed reading is shared as well: asking again at once would only cost more.
+*/
+async function getTrackedSnapshots(rows) {
+  const recent = shared && Date.now() - shared.at < source.shareSeconds() * 1000;
+  let snapshots = recent ? await shared.snapshots : null;
+
+  if (!snapshots || rows.some((row) => !snapshots.has(row.address))) {
+    // Nothing to share yet, or a server was added since.
+    snapshots = await readAllTracked();
+  }
+
+  // Two guilds can track one address as different games, so everyone gets the
+  // game they asked for.
+  return new Map(rows.map((row) => [
+    row.address,
+    { ...(snapshots.get(row.address) || buildSnapshot(row.address, null)), game: row.game },
+  ]));
+}
+
+/*
+  Keeps a copy of the last known name and map on gq_servers, so a server that is
+  down can still be shown by its name rather than as a bare ip:port.
 */
 async function rememberLastSeen(entries, snapshots) {
   const rows = entries
@@ -292,6 +370,27 @@ async function rememberLastSeen(entries, snapshots) {
   );
 }
 
+// There is no name in the answer about a server that is down.
+async function fillNames(snapshots) {
+  const nameless = Array.from(snapshots.values()).filter((snapshot) => !snapshot.name);
+
+  if (nameless.length === 0) {
+    return;
+  }
+
+  const rows = await db.rows(
+    `SELECT DISTINCT ON (address) address, last_hostname
+     FROM gq_servers
+     WHERE address = ANY($1::varchar(255)[]) AND last_hostname <> ''
+     ORDER BY address, last_online_at DESC NULLS LAST`,
+    [nameless.map((snapshot) => snapshot.address)]
+  );
+
+  rows.forEach((row) => {
+    snapshots.get(row.address).name = row.last_hostname;
+  });
+}
+
 async function getSnapshot(address, game = null) {
   const map = await getSnapshots([{ address, game }]);
   return map.get(normalizeAddress(address)) || null;
@@ -307,7 +406,10 @@ module.exports = {
   validateAddress,
   ensureTracked,
   getSnapshots,
+  getTrackedSnapshots,
   getSnapshot,
   describeGame,
   buildSnapshot,
+  isDefinite,
+  isShortGap,
 };

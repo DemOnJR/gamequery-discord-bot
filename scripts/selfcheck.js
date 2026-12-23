@@ -18,17 +18,13 @@ const path = require('path');
 process.env.GAMES_JSON_PATH = process.env.GAMES_JSON_PATH
   || path.join(__dirname, '..', 'data', 'games.json');
 process.env.FONT_DIR = process.env.FONT_DIR || '/usr/share/fonts/dejavu';
+// This is about the bot as anyone can run it.
+delete process.env.PLAN_MODE;
 
-const failures = [];
+const checks = [];
 
 function check(name, fn) {
-  try {
-    fn();
-    console.log(`ok   ${name}`);
-  } catch (error) {
-    failures.push({ name, error });
-    console.error(`FAIL ${name}: ${error.message}`);
-  }
+  checks.push({ name, fn });
 }
 
 // --- Slash command payloads -------------------------------------------------
@@ -263,7 +259,6 @@ check('every embed field stays inside the Discord limits for a hostile server', 
     name: 'X'.repeat(4000),
     map: 'm'.repeat(4000),
     connect: 'c'.repeat(4000),
-    errorName: 'e'.repeat(4000),
     players: 5,
     maxPlayers: 32,
     ping: 20,
@@ -271,7 +266,6 @@ check('every embed field stays inside the Discord limits for a hostile server', 
     online: false,
     stale: true,
     known: true,
-    status: 'offline',
     playerNames: [],
     updatedAt: new Date(),
     lastProbeAt: new Date(),
@@ -509,6 +503,315 @@ check('no SQL is built by string interpolation', () => {
   });
 });
 
+// --- Missing data -----------------------------------------------------------
+
+/*
+  The bot must never mistake missing data for a server that is down. These checks
+  run the real background loops with a made-up API, database and Discord.
+*/
+
+const db = require('../src/lib/db');
+const store = require('../src/lib/store');
+const source = require('../src/lib/source');
+const history = require('../src/lib/history');
+const reports = require('../src/lib/reports');
+const entitlement = require('../src/lib/entitlement');
+const shared = require('../src/commands/shared');
+const sampler = require('../src/workers/sampler');
+const refresher = require('../src/workers/refresher');
+
+const ADDRESS = '203.0.113.10:27015';
+const SERVER = { server_id: 7, address: ADDRESS, game: 'counterstrike16', label: 'Test server' };
+
+const realNow = Date.now;
+let minutesPassed = 0;
+
+function wait(minutes) {
+  minutesPassed += minutes;
+  Date.now = () => realNow() + minutesPassed * 60 * 1000;
+}
+
+const ago = (minutes) => new Date(Date.now() - minutes * 60 * 1000).toISOString();
+
+// What the API sends about a server.
+const API = {
+  up: () => ({
+    name: 'Test server',
+    map: 'de_dust2',
+    numplayers: 12,
+    maxplayers: 32,
+    updated: ago(1).slice(0, 19).replace('T', ' '),
+    _updater: { status: 'online', last_probe_at: ago(1), last_online_at: ago(1) },
+  }),
+  down: () => ({ message: 'No data', _updater: { status: 'offline', last_probe_at: ago(1), last_online_at: ago(20) } }),
+  neverAnswered: () => ({ message: 'No data', _updater: { status: 'unknown', last_probe_at: ago(1), last_online_at: null } }),
+  notChecked: () => ({ message: 'No data', _updater: { status: 'unknown', last_probe_at: null, last_online_at: null } }),
+  // The last reading has expired, but nobody found the server down.
+  late: () => ({ message: 'No data', _updater: { status: 'online', last_probe_at: ago(6), last_online_at: ago(6) } }),
+  noState: () => ({ message: 'No data' }),
+};
+
+const about = (answer) => () => ({ [ADDRESS]: answer() });
+
+const GAPS = {
+  'the API cannot be reached': () => { throw new Error('made-up outage'); },
+  'the API says nothing about the server': () => ({}),
+  'the API does not know its state': about(API.noState),
+  'the checks are late': about(API.late),
+};
+
+// One Discord that tracks one server, with an offline alert and a counter.
+function createWorld(answer) {
+  // Nothing may be left from the reading of an earlier check.
+  wait(60);
+
+  const world = {
+    answer,
+    requests: 0,
+    pings: [],
+    renames: [],
+    samples: [],
+    alert: { ...SERVER, id: 1, guild_id: 'g', channel_id: 'c', alert_type: 'offline', last_state: 'up' },
+    counter: {
+      id: 1,
+      channel_id: 'c',
+      tracked_server_id: 1,
+      name_template: '{dot} {players}/{maxplayers}',
+      last_rendered_name: '🟢 12/32',
+      last_updated_at: ago(3),
+    },
+  };
+
+  const channel = {
+    send: async (message) => world.pings.push(message.embeds[0].data.title),
+    setName: async (name) => world.renames.push(name),
+  };
+  const guild = { id: 'g', name: 'Test', channels: { cache: new Map([['c', channel]]) } };
+  Object.assign(world, { channel, guild, client: { guilds: { cache: new Map([['g', guild]]) } } });
+
+  source.fetchRaw = async () => {
+    world.requests += 1;
+    return world.answer();
+  };
+
+  db.rows = async (sql) => (sql.includes('FROM discord_alerts') ? [world.alert] : []);
+  // One of everything, and no history yet.
+  db.one = async () => ({ total: 1, current_avg: 0, previous_avg: 0, peak: 0, samples: 0, online_samples: 0 });
+  db.query = async () => ({ rowCount: 0 });
+  history.recordSamples = async (entries) => world.samples.push(...entries);
+
+  Object.assign(store, {
+    allActiveTrackedServers: async () => [SERVER],
+    listTracked: async () => [{ ...SERVER, id: 1 }],
+    guildsWithWork: async () => [{ guild_id: 'g' }],
+    listCounters: async () => [world.counter],
+    listStatusMessages: async () => [],
+    setAlertState: async (id, state, fired) => {
+      Object.assign(world.alert, { last_state: state }, fired && { last_fired_at: ago(0) });
+    },
+    touchCounter: async (id, name) => {
+      Object.assign(world.counter, { last_rendered_name: name, last_updated_at: ago(0) });
+    },
+  });
+
+  return world;
+}
+
+// The alerts run every two minutes.
+async function runAlerts(world, passes) {
+  for (let i = 0; i < passes; i += 1) {
+    await alerts.tick(world.client);
+    wait(2);
+  }
+}
+
+async function runCommand(world, name) {
+  let answer;
+  const keep = async (message) => { answer = message; };
+
+  await commands.get(name).execute({
+    guild: world.guild,
+    guildId: world.guild.id,
+    inGuild: () => true,
+    memberPermissions: { has: () => true },
+    deferReply: async () => {},
+    reply: keep,
+    editReply: keep,
+  });
+
+  return answer;
+}
+
+check('only a server that was checked and does not answer is offline', () => {
+  const verdict = (payload) => {
+    const snapshot = servers.buildSnapshot(ADDRESS, payload, SERVER.game);
+    return ['online', 'offline', 'stale', 'unavailable'].filter((state) => snapshot[state]).join();
+  };
+
+  assert.strictEqual(verdict(API.up()), 'online');
+  assert.strictEqual(verdict(API.down()), 'offline');
+  assert.strictEqual(verdict(API.neverAnswered()), 'offline');
+  assert.strictEqual(verdict(API.notChecked()), '');
+  assert.strictEqual(verdict(API.late()), 'stale');
+  assert.strictEqual(verdict(API.noState()), 'unavailable');
+  assert.strictEqual(verdict({ ...API.up(), updated: ago(20), _updater: undefined }), 'stale');
+  assert.strictEqual(verdict({ ...API.up(), _updater: API.down()._updater }), 'online', 'a fresh reading counts more');
+});
+
+Object.entries(GAPS).forEach(([gap, answer]) => {
+  check(`nobody is pinged when ${gap}`, async () => {
+    const world = createWorld(answer);
+
+    await runAlerts(world, 15);
+    assert.deepStrictEqual(world.pings, []);
+    assert.strictEqual(world.alert.last_state, 'up', 'the alert forgot what it saw last');
+
+    // Down for real once the data is back.
+    world.answer = about(API.down);
+    await runAlerts(world, 3);
+    assert.deepStrictEqual(world.pings, ['🔴 Test server went offline']);
+  });
+
+  check(`no downtime is recorded when ${gap}`, async () => {
+    const world = createWorld(answer);
+    await sampler.tick();
+    assert.deepStrictEqual(world.samples, []);
+  });
+
+  check(`a counter keeps its number for a while when ${gap}`, async () => {
+    const world = createWorld(answer);
+
+    await refresher.tick(world.client);
+    assert.deepStrictEqual(world.renames, []);
+
+    wait(10);
+    await refresher.tick(world.client);
+    assert.strictEqual(world.renames.length, 1, 'the counter never says that there is no data');
+    assert.match(world.renames[0], /^(🟡|⚫) --\/\?$/u);
+  });
+});
+
+check('a server that is really up or down is recorded and shown as that', async () => {
+  const up = createWorld(about(API.up));
+  await sampler.tick();
+  assert.deepStrictEqual(up.samples, [{ serverId: 7, players: 12, maxPlayers: 32, online: true }]);
+
+  const down = createWorld(about(API.down));
+  await sampler.tick();
+  await refresher.tick(down.client);
+  assert.deepStrictEqual(down.samples, [{ serverId: 7, players: 0, maxPlayers: null, online: false }]);
+  assert.deepStrictEqual(down.renames, ['🔴 --/?']);
+});
+
+check('a server with no record of earlier answers is not reported as down', async () => {
+  const world = createWorld(about(API.neverAnswered));
+  await alerts.tick(world.client);
+  assert.deepStrictEqual(world.pings, []);
+  assert.strictEqual(world.alert.last_state, 'up');
+});
+
+check('a ping that is due during the cooldown is sent once it is over', async () => {
+  const world = createWorld(about(API.down));
+  Object.assign(world.alert, { cooldown_minutes: 15, last_fired_at: ago(5) });
+
+  await runAlerts(world, 5);
+  assert.deepStrictEqual(world.pings, []);
+
+  await runAlerts(world, 5);
+  assert.deepStrictEqual(world.pings, ['🔴 Test server went offline']);
+});
+
+check('a ping that is no longer true after the cooldown is dropped', async () => {
+  const world = createWorld(about(API.down));
+  Object.assign(world.alert, { cooldown_minutes: 15, last_fired_at: ago(5) });
+
+  await runAlerts(world, 2);
+  world.answer = about(API.up);
+  await runAlerts(world, 10);
+  assert.deepStrictEqual(world.pings, []);
+});
+
+check('a ping that Discord did not take is sent on the next pass', async () => {
+  const world = createWorld(about(API.down));
+  const { send } = world.channel;
+
+  world.channel.send = async () => { throw new Error('made-up outage'); };
+  await runAlerts(world, 1);
+  world.channel.send = send;
+  await runAlerts(world, 3);
+  assert.deepStrictEqual(world.pings, ['🔴 Test server went offline']);
+});
+
+check('a report without any history does not say zero players', async () => {
+  const world = createWorld(about(API.up));
+  const { embed } = await reports.build(world.guild);
+  const field = (name) => embed.data.fields.find((entry) => entry.name === name).value;
+
+  assert.strictEqual(field('Average players'), '--');
+  assert.strictEqual(field('Peak'), '--');
+  assert.strictEqual(field('Right now'), '12 players across 1/1 servers');
+});
+
+check('a total counter does not turn missing data into zero players', () => {
+  const tracked = [{ address: 'a' }, { address: 'b' }];
+  const name = (a, b) => templates.renderTotalTemplate(
+    '{dot} {players} on {servers_online}/{servers_total}',
+    new Map([['a', a], ['b', b]]),
+    tracked
+  );
+
+  assert.strictEqual(name({ offline: true }, { offline: true }), '🔴 0 on 0/2');
+  assert.strictEqual(name({ offline: true }, { stale: true }), '⚫ -- on --/2');
+  assert.strictEqual(name({ online: true, players: 4 }, { unavailable: true }), '🟢 4 on 1/2');
+});
+
+check('the background loops share one request', async () => {
+  const world = createWorld(about(API.up));
+  const runAll = () => Promise.all([
+    sampler.tick(),
+    refresher.tick(world.client),
+    alerts.tick(world.client),
+    reports.build(world.guild),
+  ]);
+
+  await runAll();
+  wait(1);
+  await runAll();
+  assert.strictEqual(world.requests, 1);
+
+  wait(1);
+  await runAll();
+  assert.strictEqual(world.requests, 2);
+});
+
+check('nothing is requested while no counter is due', async () => {
+  const world = createWorld(about(API.up));
+  world.counter.last_updated_at = ago(1);
+  await refresher.tick(world.client);
+  assert.strictEqual(world.requests, 0);
+});
+
+check('a bot you run yourself has every feature in every Discord', async () => {
+  const rows = [{ guild_id: 'g' }, { guild_id: 'h' }];
+  assert.deepStrictEqual(await entitlement.onlyPro(rows), rows);
+  assert.strictEqual((await entitlement.getGuildPlan('g')).isPro, true);
+});
+
+check('a bot you run yourself does not offer you Pro', async () => {
+  const world = createWorld(about(API.up));
+  const texts = JSON.stringify([
+    commands.toJSON(),
+    await runCommand(world, 'help'),
+    await runCommand(world, 'dashboard'),
+  ]);
+  assert.doesNotMatch(texts, /\(Pro\)|Get Pro|Manage plan|free trial/);
+
+  let answer;
+  const plan = await entitlement.getGuildPlan('g');
+  await shared.denyWithUpsell({ reply: async (message) => { answer = message; } }, 'That is the limit.', plan);
+  assert.deepStrictEqual(answer, { content: 'That is the limit.', flags: shared.EPHEMERAL });
+});
+
 // --- Games catalogue --------------------------------------------------------
 
 const games = require('../src/lib/games');
@@ -528,9 +831,23 @@ check('the games catalogue loads and searches', () => {
 
 // --- Result -----------------------------------------------------------------
 
-if (failures.length > 0) {
-  console.error(`\n${failures.length} check(s) failed.`);
-  process.exit(1);
-}
+(async () => {
+  let failed = 0;
 
-console.log('\nAll checks passed.');
+  for (const { name, fn } of checks) {
+    try {
+      await fn();
+      console.log(`ok   ${name}`);
+    } catch (error) {
+      failed += 1;
+      console.error(`FAIL ${name}: ${error.message}`);
+    }
+  }
+
+  if (failed > 0) {
+    console.error(`\n${failed} check(s) failed.`);
+    process.exit(1);
+  }
+
+  console.log('\nAll checks passed.');
+})();

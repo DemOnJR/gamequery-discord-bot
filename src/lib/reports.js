@@ -47,7 +47,7 @@ async function build(guild, cadence = 'daily') {
   const serverIds = tracked.map((row) => row.server_id).filter(Boolean);
 
   const [snapshots, stats, trend] = await Promise.all([
-    servers.getSnapshots(tracked.map((row) => ({ game: row.game, address: row.address }))),
+    servers.getTrackedSnapshots(tracked),
     history.getBatchStats(serverIds, window.hours),
     history.getTrend(serverIds, window.hours),
   ]);
@@ -76,11 +76,7 @@ async function build(guild, cadence = 'daily') {
       + ` peak ${peak} · avg ${avg} · up ${up}`;
   });
 
-  const online = ranked.filter(({ snapshot }) => snapshot && snapshot.online).length;
-  const playersNow = ranked.reduce(
-    (sum, { snapshot }) => sum + (snapshot && snapshot.online ? (snapshot.players || 0) : 0),
-    0
-  );
+  const now = embeds.totals(tracked, snapshots);
 
   const embed = new EmbedBuilder()
     .setColor(embeds.COLORS.neutral)
@@ -89,14 +85,14 @@ async function build(guild, cadence = 'daily') {
     .addFields(
       {
         name: 'Average players',
-        value: `${trend.current.toFixed(1)} (${trendText(trend.changePercent)})`,
+        value: trend.current === null ? '--' : `${trend.current.toFixed(1)} (${trendText(trend.changePercent)})`,
         inline: true,
       },
-      { name: 'Peak', value: String(trend.peak), inline: true },
+      { name: 'Peak', value: trend.peak === null ? '--' : String(trend.peak), inline: true },
       { name: 'Availability', value: uptimeText(trend.uptimePercent), inline: true },
       {
         name: 'Right now',
-        value: `${playersNow} players across ${online}/${tracked.length} servers`,
+        value: now.certain ? `${now.players} players across ${now.online}/${now.servers} servers` : 'No live data',
         inline: false,
       }
     )

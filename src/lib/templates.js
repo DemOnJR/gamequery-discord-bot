@@ -1,6 +1,7 @@
 'use strict';
 
 const games = require('./games');
+const embeds = require('./embeds');
 
 /*
   Channel-name templates. Discord caps a channel name at 100 characters and
@@ -13,7 +14,7 @@ const TOKENS = [
   ['{maxplayers}', 'server slots'],
   ['{name}', 'hostname reported by the server'],
   ['{map}', 'current map'],
-  ['{status}', 'Online / Offline / Stale'],
+  ['{status}', 'Online / Offline / Stale / Unknown'],
   ['{dot}', 'a coloured status dot'],
   ['{game}', 'game name'],
   ['{address}', 'ip:port'],
@@ -23,30 +24,6 @@ const TOKENS = [
 
 const DEFAULT_SERVER_TEMPLATE = '{dot} {players}/{maxplayers} online';
 const DEFAULT_TOTAL_TEMPLATE = 'Players: {players}';
-
-function statusWord(snapshot) {
-  if (!snapshot || !snapshot.known) {
-    return 'Unknown';
-  }
-
-  if (snapshot.online) {
-    return 'Online';
-  }
-
-  return snapshot.stale ? 'Stale' : 'Offline';
-}
-
-function statusDot(snapshot) {
-  if (!snapshot || !snapshot.known) {
-    return '⚫';
-  }
-
-  if (snapshot.online) {
-    return '🟢';
-  }
-
-  return snapshot.stale ? '🟡' : '🔴';
-}
 
 /*
   A single-server counter. When the server is unreachable the player count
@@ -59,17 +36,18 @@ function renderServerTemplate(template, snapshot, tracked) {
     ? String(snapshot.players)
     : '--';
   const maxPlayers = snapshot && snapshot.maxPlayers ? String(snapshot.maxPlayers) : '?';
+  const now = embeds.totals([tracked], new Map([[tracked.address, snapshot]]));
 
   const values = {
     '{players}': players,
     '{maxplayers}': maxPlayers,
     '{name}': (snapshot && snapshot.name) || (tracked && tracked.label) || (tracked && tracked.address) || '',
     '{map}': (snapshot && snapshot.map) || 'unknown',
-    '{status}': statusWord(snapshot),
-    '{dot}': statusDot(snapshot),
+    '{status}': embeds.statusWord(snapshot),
+    '{dot}': embeds.statusDot(snapshot),
     '{game}': games.gameName((snapshot && snapshot.game) || (tracked && tracked.game)),
     '{address}': (tracked && tracked.address) || (snapshot && snapshot.address) || '',
-    '{servers_online}': snapshot && snapshot.online ? '1' : '0',
+    '{servers_online}': now.certain ? String(now.online) : '--',
     '{servers_total}': '1',
   };
 
@@ -78,34 +56,24 @@ function renderServerTemplate(template, snapshot, tracked) {
 
 /*
   An aggregate counter across every server the guild tracks. Offline servers
-  contribute nothing to the total rather than dragging it toward zero.
+  contribute nothing to the total rather than dragging it toward zero. With no
+  data at all it shows "--", for the same reason as above.
 */
 function renderTotalTemplate(template, snapshots, trackedRows) {
-  let players = 0;
-  let maxPlayers = 0;
-  let onlineCount = 0;
-
-  trackedRows.forEach((row) => {
-    const snapshot = snapshots.get(row.address);
-
-    if (snapshot && snapshot.online) {
-      onlineCount += 1;
-      players += snapshot.players || 0;
-      maxPlayers += snapshot.maxPlayers || 0;
-    }
-  });
+  const now = embeds.totals(trackedRows, snapshots);
+  const state = { online: now.online > 0, offline: now.online === 0 && now.certain };
 
   const values = {
-    '{players}': String(players),
-    '{maxplayers}': maxPlayers > 0 ? String(maxPlayers) : '?',
+    '{players}': now.certain ? String(now.players) : '--',
+    '{maxplayers}': now.maxPlayers > 0 ? String(now.maxPlayers) : '?',
     '{name}': 'All servers',
     '{map}': 'various',
-    '{status}': onlineCount > 0 ? 'Online' : 'Offline',
-    '{dot}': onlineCount > 0 ? '🟢' : '🔴',
+    '{status}': embeds.statusWord(state),
+    '{dot}': embeds.statusDot(state),
     '{game}': 'All',
     '{address}': '',
-    '{servers_online}': String(onlineCount),
-    '{servers_total}': String(trackedRows.length),
+    '{servers_online}': now.certain ? String(now.online) : '--',
+    '{servers_total}': String(now.servers),
   };
 
   return apply(template || DEFAULT_TOTAL_TEMPLATE, values);

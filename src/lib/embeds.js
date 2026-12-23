@@ -12,40 +12,53 @@ const COLORS = {
   flat: 0x1f2328,
 };
 
+const STATUS = {
+  online: { word: 'Online', dot: '🟢', color: COLORS.online },
+  offline: { word: 'Offline', dot: '🔴', color: COLORS.offline },
+  stale: { word: 'Stale', dot: '🟡', color: COLORS.stale },
+  unknown: { word: 'Unknown', dot: '⚫', color: COLORS.flat },
+};
+
+function statusOf(snapshot) {
+  const state = ['online', 'offline', 'stale'].find((name) => snapshot && snapshot[name]);
+  return STATUS[state || 'unknown'];
+}
+
 function statusColor(snapshot) {
-  if (!snapshot || !snapshot.known) {
-    return COLORS.flat;
-  }
-
-  if (snapshot.online) {
-    return COLORS.online;
-  }
-
-  return snapshot.stale ? COLORS.stale : COLORS.offline;
+  return statusOf(snapshot).color;
 }
 
 function statusWord(snapshot) {
-  if (!snapshot || !snapshot.known) {
-    return 'Unknown';
-  }
-
-  if (snapshot.online) {
-    return 'Online';
-  }
-
-  return snapshot.stale ? 'Stale' : 'Offline';
+  return statusOf(snapshot).word;
 }
 
 function statusDot(snapshot) {
-  if (!snapshot || !snapshot.known) {
-    return '⚫';
-  }
+  return statusOf(snapshot).dot;
+}
 
-  if (snapshot.online) {
-    return '🟢';
-  }
+/*
+  What a set of servers adds up to right now. `certain` is false when nobody is
+  online and at least one server gave no answer. "0 players" would be a guess
+  then, so callers say that there is no data.
+*/
+function totals(rows, snapshots) {
+  const sum = { players: 0, maxPlayers: 0, online: 0, servers: rows.length, certain: true };
+  let unanswered = 0;
 
-  return snapshot.stale ? '🟡' : '🔴';
+  rows.forEach((row) => {
+    const snapshot = snapshots.get(row.address);
+
+    if (snapshot && snapshot.online) {
+      sum.online += 1;
+      sum.players += snapshot.players || 0;
+      sum.maxPlayers += snapshot.maxPlayers || 0;
+    } else if (!snapshot || !snapshot.offline) {
+      unanswered += 1;
+    }
+  });
+
+  sum.certain = sum.online > 0 || unanswered === 0;
+  return sum;
 }
 
 function playersText(snapshot) {
@@ -141,7 +154,9 @@ function serverEmbed(snapshot, options = {}) {
   }
 
   if (!snapshot.online) {
-    if (snapshot.stale) {
+    if (snapshot.unavailable) {
+      notes.push('Live data is not available right now.');
+    } else if (snapshot.stale) {
       notes.push(`Last successful query ${relativeTime(snapshot.updatedAt || snapshot.lastOnlineAt)}.`);
     } else if (snapshot.lastOnlineAt) {
       notes.push(`Last seen online ${relativeTime(snapshot.lastOnlineAt)}.`);
@@ -149,10 +164,6 @@ function serverEmbed(snapshot, options = {}) {
       notes.push('This address has not been checked yet. First results usually arrive within a few minutes.');
     } else {
       notes.push('No successful query on record yet.');
-    }
-
-    if (snapshot.errorName) {
-      notes.push(`Last error: \`${safeCode(snapshot.errorName, 60)}\`.`);
     }
   }
 
@@ -195,15 +206,9 @@ function serverListEmbed(trackedRows, snapshots, options = {}) {
     return bPlayers - aPlayers;
   });
 
-  let totalPlayers = 0;
-  let onlineCount = 0;
+  const now = totals(trackedRows, snapshots);
 
   const lines = entries.map(({ row, snapshot }) => {
-    if (snapshot && snapshot.online) {
-      onlineCount += 1;
-      totalPlayers += snapshot.players || 0;
-    }
-
     const label = row.label || (snapshot && snapshot.name) || row.address;
     return `${statusDot(snapshot)} **${safeValue(label, 60)}**\n`
       + ` ${playersText(snapshot)} players · ${snapshot && snapshot.map ? safeValue(snapshot.map, 40) : 'no map reported'}\n`
@@ -211,10 +216,14 @@ function serverListEmbed(trackedRows, snapshots, options = {}) {
   });
 
   const embed = new EmbedBuilder()
-    .setColor(onlineCount > 0 ? COLORS.online : COLORS.flat)
+    .setColor(now.online > 0 ? COLORS.online : COLORS.flat)
     .setTitle(options.title || 'Game servers')
     .setDescription(lines.length > 0 ? lines.join('\n\n').slice(0, 4000) : 'No servers tracked yet. Add one with `/track add`.')
-    .setFooter({ text: `${totalPlayers} players online across ${onlineCount}/${entries.length} servers - gamequery.dev` })
+    .setFooter({
+      text: now.certain
+        ? `${now.players} players online across ${now.online}/${now.servers} servers - gamequery.dev`
+        : 'No live data right now - gamequery.dev',
+    })
     .setTimestamp(new Date());
 
   return embed;
@@ -257,6 +266,7 @@ module.exports = {
   statusColor,
   statusWord,
   statusDot,
+  totals,
   playersText,
   escapeMarkdown,
   relativeTime,

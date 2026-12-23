@@ -335,7 +335,6 @@ async function dueReports() {
      JOIN discord_guilds g ON g.guild_id = r.guild_id
      WHERE r.is_active = TRUE
        AND g.left_at IS NULL
-       AND g.pro_active = TRUE
        AND EXTRACT(HOUR FROM NOW() AT TIME ZONE 'UTC')::int = r.hour_utc
        AND (
          r.last_sent_at IS NULL
@@ -354,13 +353,13 @@ async function allActiveTrackedServers() {
     `SELECT DISTINCT t.server_id, t.address, t.game
      FROM discord_tracked_servers t
      JOIN discord_guilds g ON g.guild_id = t.guild_id
-     WHERE g.left_at IS NULL AND t.server_id IS NOT NULL`
+     WHERE g.left_at IS NULL`
   );
 }
 
 async function guildsWithWork() {
   return db.rows(
-    `SELECT g.guild_id, g.pro_active
+    `SELECT g.guild_id
      FROM discord_guilds g
      WHERE g.left_at IS NULL
        AND (
@@ -368,7 +367,7 @@ async function guildsWithWork() {
          OR EXISTS (SELECT 1 FROM discord_status_messages m WHERE m.guild_id = g.guild_id)
          OR EXISTS (SELECT 1 FROM discord_alerts a WHERE a.guild_id = g.guild_id AND a.is_active = TRUE)
        )
-     ORDER BY g.pro_active DESC, g.guild_id`
+     ORDER BY g.guild_id`
   );
 }
 

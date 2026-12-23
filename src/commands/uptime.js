@@ -19,13 +19,6 @@ const games = require('../lib/games');
   commands rather than one chart trying to do both.
 */
 
-const RANGE_CHOICES = [
-  { name: 'Last 24 hours', value: '24h' },
-  { name: 'Last 7 days (Pro)', value: '7d' },
-  { name: 'Last 30 days (Pro)', value: '30d' },
-  { name: 'Last 90 days (Pro)', value: '90d' },
-];
-
 const data = new SlashCommandBuilder()
   .setName('uptime')
   .setDescription('Availability over time for a tracked server')
@@ -37,7 +30,7 @@ const data = new SlashCommandBuilder()
   .addStringOption((option) => option
     .setName('range')
     .setDescription('How far back to measure')
-    .addChoices(...RANGE_CHOICES));
+    .addChoices(...shared.RANGE_CHOICES));
 
 async function autocomplete(interaction) {
   await shared.trackedAutocomplete(interaction);

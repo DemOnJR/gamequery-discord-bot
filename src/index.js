@@ -5,7 +5,6 @@ const { Client, GatewayIntentBits, Events, ActivityType, MessageFlags } = requir
 
 const config = require('./config');
 const db = require('./lib/db');
-const redisClient = require('./lib/redisClient');
 const games = require('./lib/games');
 const chart = require('./lib/chart');
 const entitlement = require('./lib/entitlement');
@@ -14,11 +13,11 @@ const commands = require('./commands');
 const sampler = require('./workers/sampler');
 const refresher = require('./workers/refresher');
 const alerts = require('./workers/alerts');
-const entitlementSync = require('./workers/entitlementSync');
 const reportWorker = require('./workers/reports');
 const history = require('./lib/history');
 const migrate = require('./lib/migrate');
 const source = require('./lib/source');
+const hosted = require('./lib/hosted');
 
 /*
   Guilds is the only intent needed. The bot never reads message content, never
@@ -138,14 +137,17 @@ client.once(Events.ClientReady, async (readyClient) => {
   every(config.intervals.samplerMinutes * 60 * 1000, 'sampler', () => sampler.tick());
   every(config.intervals.counterSeconds * 1000, 'refresher', () => refresher.tick(client));
   every(config.intervals.alertSeconds * 1000, 'alerts', () => alerts.tick(client));
-  every(config.intervals.entitlementMinutes * 60 * 1000, 'entitlement', () => entitlementSync.tick());
   // Checked every few minutes; whether a report is actually due is decided in
   // SQL against last_sent_at, so a frequent tick cannot double-send.
   every(config.intervals.reportSeconds * 1000, 'reports', () => reportWorker.tick(client));
   every(config.intervals.pruneHours * 3600 * 1000, 'prune', async () => {
     const result = await history.prune();
-    console.log(`[prune] removed ${result.samples} samples, ${result.hourly} hourly rows, ${result.linkCodes} link codes`);
+    console.log(`[prune] removed ${result.samples} samples, ${result.hourly} hourly rows`);
   });
+
+  if (hosted) {
+    hosted.jobs.forEach((job) => every(job.minutes * 60 * 1000, job.name, job.run));
+  }
 });
 
 client.on(Events.GuildCreate, async (guild) => {
@@ -243,7 +245,7 @@ function startHealthServer() {
       res.end(JSON.stringify({
         ready,
         guilds: ready ? client.guilds.cache.size : 0,
-        redis: redisClient.isReady(),
+        ...(hosted ? hosted.health() : {}),
         games: games.count(),
       }));
       return;
@@ -267,7 +269,9 @@ async function shutdown(signal) {
   timers.forEach((timer) => clearInterval(timer));
 
   await client.destroy().catch(() => {});
-  await redisClient.client.quit().catch(() => {});
+  if (hosted) {
+    await hosted.stop().catch(() => {});
+  }
   await db.pool.end().catch(() => {});
 
   process.exit(0);
@@ -296,12 +300,8 @@ async function main() {
   // DATABASE_URL and starts the process; there is no separate migrate step.
   await migrate.run();
 
-  // Only the direct source needs Redis; in api mode connecting to a Redis that
-  // is not there must not hold up boot.
-  if (config.source === 'direct') {
-    await redisClient.connect().catch((error) => {
-      console.error('[bot] redis unavailable at boot:', error.message);
-    });
+  if (hosted) {
+    await hosted.start();
   }
 
   /*

@@ -133,9 +133,7 @@ async function handleAdd(interaction) {
     addedBy: interaction.user.id,
   });
 
-  // On the hosted instance, a server GameQuery already knows usually has a few
-  // days of readings, which makes /graph useful immediately, not tomorrow.
-  const backfilled = serverId ? await history.backfillFromProbeAttempts(serverId, validation.address).catch(() => 0) : 0;
+  const backfilled = await history.backfill(serverId, validation.address).catch(() => 0);
   const snapshot = await servers.getSnapshot(validation.address, gameId);
 
   const embed = embeds.serverEmbed(snapshot, { game: gameId });

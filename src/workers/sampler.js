@@ -12,30 +12,25 @@ const config = require('../config');
   queries.
 */
 async function tick() {
-  const tracked = await store.allActiveTrackedServers();
+  const tracked = (await store.allActiveTrackedServers()).filter((row) => row.server_id);
 
   if (tracked.length === 0) {
     return { sampled: 0 };
   }
 
-  const snapshots = await servers.getSnapshots(tracked.map((row) => ({ game: row.game, address: row.address })));
+  const snapshots = await servers.getTrackedSnapshots(tracked);
 
   const entries = tracked
-    .map((row) => {
-      const snapshot = snapshots.get(row.address);
-
-      if (!snapshot) {
-        return null;
-      }
-
-      return {
-        serverId: Number(row.server_id),
-        players: snapshot.online && snapshot.players !== null ? snapshot.players : 0,
-        maxPlayers: snapshot.maxPlayers,
-        online: Boolean(snapshot.online),
-      };
-    })
-    .filter(Boolean);
+    .map((row) => ({ row, snapshot: snapshots.get(row.address) }))
+    // Without an answer there is nothing to record. A gap in the graph is honest;
+    // an offline sample would be downtime that never happened.
+    .filter(({ snapshot }) => servers.isDefinite(snapshot))
+    .map(({ row, snapshot }) => ({
+      serverId: Number(row.server_id),
+      players: snapshot.online && snapshot.players !== null ? snapshot.players : 0,
+      maxPlayers: snapshot.maxPlayers,
+      online: snapshot.online,
+    }));
 
   const sampled = await history.recordSamples(entries);
 

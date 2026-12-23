@@ -3,12 +3,8 @@
 const { Pool } = require('pg');
 const config = require('../config');
 
-/*
-  DATABASE_URL wins when it is set, which is what a self-hoster provides and
-  what every managed Postgres hands you. The discrete DB_* variables are the
-  shape the hosted deployment already supplies, so both work rather than one
-  environment having to translate into the other's format.
-*/
+// DATABASE_URL wins when it is set, because that is what every managed Postgres
+// hands you.
 const poolConfig = config.db.connectionString
   ? { connectionString: config.db.connectionString }
   : {

@@ -5,10 +5,10 @@ const config = require('../../config');
 /*
   Talks to the public gamequery.dev API.
 
-  This is the path every self-hosted copy of the bot takes, and the reason the
-  bot requires a gamequery.dev API key: without one there is nothing to query.
-  The key is not decoration and is not optional; the bot refuses to boot without
-  a working one (see verify() and src/index.js).
+  Everything the bot shows about a server comes from here, which is why it needs a
+  gamequery.dev API key: without one there is nothing to query. The key is not
+  decoration and is not optional; the bot refuses to boot without a working one
+  (see verify() and src/index.js).
 
   Two behaviours of the API shape the code here:
 
@@ -16,12 +16,18 @@ const config = require('../../config');
       also how GameQuery starts checking a newly tracked server, so
       ensureTracked() is a fetch rather than a separate call.
     - It takes up to 1000 servers per request. Batching therefore matters: a
-      guild tracking 25 servers costs ONE request, not 25. On the FREE package's
-      1440 requests/day, a five-minute sampler uses 288 of them regardless of
-      how many servers are tracked.
+      guild tracking 25 servers costs ONE request, not 25.
 */
 
+const NAME = 'api';
 const SERVERS_PER_REQUEST = 1000;
+
+/*
+  How long the background loops share one reading. They run every minute or two,
+  so this comes to fewer than 800 requests a day for up to 1000 servers, however
+  many Discords the bot is in. A free key allows 1440.
+*/
+const SHARE_SECONDS = 110;
 
 function baseUrl() {
   return String(config.api.baseUrl || '').replace(/\/+$/, '');
@@ -192,7 +198,11 @@ async function fetchRaw(entries) {
       body: JSON.stringify({ servers }),
     });
 
-    Object.entries(payload || {}).forEach(([key, value]) => {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      throw new Error('/v1/post/fetch answered without any data');
+    }
+
+    Object.entries(payload).forEach(([key, value]) => {
       if (key !== '_meta') {
         merged[key] = value;
       }
@@ -202,4 +212,4 @@ async function fetchRaw(entries) {
   return merged;
 }
 
-module.exports = { verify, listGames, fetchRaw, SERVERS_PER_REQUEST, request };
+module.exports = { NAME, SHARE_SECONDS, SERVERS_PER_REQUEST, verify, listGames, fetchRaw, request };

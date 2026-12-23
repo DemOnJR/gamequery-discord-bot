@@ -40,7 +40,7 @@ const data = new SlashCommandBuilder()
       .addChoices(...KIND_CHOICES))
     .addStringOption((option) => option
       .setName('template')
-      .setDescription('Name template, e.g. "{dot} {players}/{maxplayers} online" (Pro)')
+      .setDescription(`Name template, e.g. "{dot} {players}/{maxplayers} online"${shared.PRO_MARK}`)
       .setMaxLength(90)))
   .addSubcommand((sub) => sub
     .setName('attach')
@@ -55,7 +55,7 @@ const data = new SlashCommandBuilder()
       .setAutocomplete(true))
     .addStringOption((option) => option
       .setName('template')
-      .setDescription('Name template (Pro)')
+      .setDescription(`Name template${shared.PRO_MARK}`)
       .setMaxLength(90)))
   .addSubcommand((sub) => sub
     .setName('remove')

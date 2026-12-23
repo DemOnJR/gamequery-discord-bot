@@ -1,28 +1,24 @@
 'use strict';
 
-const config = require('../../config');
 const apiSource = require('./apiSource');
-const directSource = require('./directSource');
+const hosted = require('../hosted');
 
 /*
-  Picks where live server data comes from.
-
-  `api`    the public gamequery.dev API. The default, and the only mode a
-           self-hosted copy can use. Needs a gamequery.dev API key.
-  `direct` only for the copy we host ourselves; skips the HTTP hop and the API
-           quota.
-
-  A gamequery.dev API key is required in BOTH modes. The bot is a client of the
-  gamequery.dev service, not a standalone program, and nothing here queries a
-  game server on its own.
+  Where live server data comes from: the gamequery.dev API. The bot is a client of
+  that service, not a standalone program, and nothing here queries a game server
+  on its own.
 */
 
 function selected() {
-  return config.source === 'direct' ? directSource : apiSource;
+  return (hosted && hosted.source) || apiSource;
 }
 
 function name() {
-  return config.source === 'direct' ? 'direct' : 'api';
+  return selected().NAME;
+}
+
+function shareSeconds() {
+  return selected().SHARE_SECONDS;
 }
 
 async function verify() {
@@ -45,4 +41,4 @@ async function fetchRaw(entries) {
   return selected().fetchRaw(cleaned);
 }
 
-module.exports = { selected, name, verify, listGames, fetchRaw };
+module.exports = { selected, name, shareSeconds, verify, listGames, fetchRaw };

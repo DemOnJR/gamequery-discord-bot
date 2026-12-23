@@ -1,6 +1,7 @@
 'use strict';
 
 const db = require('./db');
+const hosted = require('./hosted');
 const config = require('../config');
 
 const RANGES = {
@@ -98,7 +99,7 @@ async function rollupHours(serverIds) {
        (server_id, bucket_hour, players_avg, players_peak, players_min, max_players, samples, online_samples)
      SELECT s.server_id,
             date_trunc('hour', s.bucket_at) AS bucket_hour,
-            ROUND(AVG(s.players) FILTER (WHERE s.online), 2) AS players_avg,
+            COALESCE(ROUND(AVG(s.players) FILTER (WHERE s.online), 2), 0) AS players_avg,
             COALESCE(MAX(s.players) FILTER (WHERE s.online), 0) AS players_peak,
             COALESCE(MIN(s.players) FILTER (WHERE s.online), 0) AS players_min,
             MAX(s.max_players) AS max_players,
@@ -109,7 +110,7 @@ async function rollupHours(serverIds) {
        AND s.bucket_at >= date_trunc('hour', NOW() - INTERVAL '1 hour')
      GROUP BY s.server_id, date_trunc('hour', s.bucket_at)
      ON CONFLICT (server_id, bucket_hour) DO UPDATE
-       SET players_avg = COALESCE(EXCLUDED.players_avg, 0),
+       SET players_avg = EXCLUDED.players_avg,
            players_peak = EXCLUDED.players_peak,
            players_min = EXCLUDED.players_min,
            max_players = COALESCE(EXCLUDED.max_players, server_player_hourly.max_players),
@@ -119,93 +120,10 @@ async function rollupHours(serverIds) {
   );
 }
 
-/*
-  A newly tracked server would otherwise show an empty graph for its first day.
-
-  The hosted instance often has a few days of readings for it already, so a
-  one-off backfill makes /graph useful from the first minute rather than
-  tomorrow. A self-hosted bot has no earlier readings and simply starts its
-  history at the first sample, so the code checks for them before copying any.
-
-  De-duplicated by the sample primary key, so running it twice is harmless.
-*/
-async function backfillFromProbeAttempts(serverId, address, days = 3) {
-  if (!Number.isFinite(Number(serverId)) || !address) {
-    return 0;
-  }
-
-  const platform = await db.one(
-    "SELECT to_regclass('public.distributed_probe_attempts') IS NOT NULL AS attempts,"
-    + " to_regclass('public.servers') IS NOT NULL AS servers"
-  );
-
-  if (!platform || !platform.attempts || !platform.servers) {
-    return 0;
-  }
-
-  const bucketMinutes = Math.max(1, config.intervals.samplerMinutes);
-
-  /*
-    Joined on the ADDRESS, not on an id. server_id here is the bot's own
-    gq_servers id, which has nothing to do with the platform's servers.id, and
-    matching the two numerically would silently backfill one server's history
-    onto another.
-  */
-  const result = await db.query(
-    `WITH probes AS (
-       SELECT to_timestamp(
-                floor(extract(epoch FROM p.created_at) / ($3 * 60)) * ($3 * 60)
-              ) AS bucket_at,
-              p.player_count,
-              p.success
-       FROM distributed_probe_attempts p
-       JOIN servers s ON s.id = p.server_id
-       WHERE s.server = $4
-         AND p.created_at >= NOW() - ($2 || ' days')::interval
-     ),
-     folded AS (
-       SELECT bucket_at,
-              COALESCE(ROUND(AVG(player_count) FILTER (WHERE success))::int, 0) AS players,
-              bool_or(success) AS online
-       FROM probes
-       GROUP BY bucket_at
-     )
-     INSERT INTO server_player_samples (server_id, bucket_at, players, max_players, online)
-     SELECT $1, bucket_at, players, NULL, online
-     FROM folded
-     ON CONFLICT (server_id, bucket_at) DO NOTHING`,
-    [Number(serverId), String(Math.max(1, Math.min(30, days))), bucketMinutes, String(address)]
-  );
-
-  const inserted = result.rowCount || 0;
-
-  if (inserted > 0) {
-    await rollupAll(Number(serverId));
-  }
-
-  return inserted;
-}
-
-// Recomputes every hourly bucket for one server, used after a backfill drops a
-// few days of samples in at once.
-async function rollupAll(serverId) {
-  await db.query(
-    `INSERT INTO server_player_hourly
-       (server_id, bucket_hour, players_avg, players_peak, players_min, max_players, samples, online_samples)
-     SELECT s.server_id,
-            date_trunc('hour', s.bucket_at),
-            COALESCE(ROUND(AVG(s.players) FILTER (WHERE s.online), 2), 0),
-            COALESCE(MAX(s.players) FILTER (WHERE s.online), 0),
-            COALESCE(MIN(s.players) FILTER (WHERE s.online), 0),
-            MAX(s.max_players),
-            COUNT(*)::int,
-            COUNT(*) FILTER (WHERE s.online)::int
-     FROM server_player_samples s
-     WHERE s.server_id = $1
-     GROUP BY s.server_id, date_trunc('hour', s.bucket_at)
-     ON CONFLICT (server_id, bucket_hour) DO NOTHING`,
-    [Number(serverId)]
-  );
+// Fills the graph of a server that was just added with older readings, where there
+// are any. Returns how many were added.
+async function backfill(serverId, address) {
+  return hosted && serverId ? hosted.history.backfill(serverId, address) : 0;
 }
 
 /*
@@ -429,9 +347,10 @@ async function getBatchStats(serverIds, hours = 24) {
 */
 async function getTrend(serverIds, hours = 24) {
   const ids = (serverIds || []).map(Number).filter(Number.isFinite);
+  const nothing = { current: null, previous: null, changePercent: null, peak: null, samples: 0, uptimePercent: null };
 
   if (ids.length === 0) {
-    return { current: null, previous: null, changePercent: null, peak: 0 };
+    return nothing;
   }
 
   const row = await db.one(
@@ -457,8 +376,9 @@ async function getTrend(serverIds, hours = 24) {
     [ids, String(Math.max(1, hours))]
   );
 
-  if (!row) {
-    return { current: null, previous: null, changePercent: null, peak: 0 };
+  // The query answers 0 when there are no samples, but nobody counted zero players.
+  if (!row || Number(row.samples) === 0) {
+    return nothing;
   }
 
   const current = Number(row.current_avg);
@@ -471,9 +391,7 @@ async function getTrend(serverIds, hours = 24) {
     changePercent: previous > 0 ? ((current - previous) / previous) * 100 : null,
     peak: Number(row.peak),
     samples: Number(row.samples),
-    uptimePercent: Number(row.samples) > 0
-      ? (Number(row.online_samples) / Number(row.samples)) * 100
-      : null,
+    uptimePercent: (Number(row.online_samples) / Number(row.samples)) * 100,
   };
 }
 
@@ -508,14 +426,9 @@ async function prune() {
     [String(config.retention.hourlyDays)]
   );
 
-  const codeResult = await db.query(
-    'DELETE FROM discord_link_codes WHERE expires_at < NOW() - INTERVAL \'1 day\''
-  );
-
   return {
     samples: sampleResult.rowCount || 0,
     hourly: hourlyResult.rowCount || 0,
-    linkCodes: codeResult.rowCount || 0,
   };
 }
 
@@ -528,7 +441,7 @@ module.exports = {
   listRanges,
   recordSamples,
   rollupHours,
-  backfillFromProbeAttempts,
+  backfill,
   getSeries,
   getStats,
   getHourOfDayProfile,

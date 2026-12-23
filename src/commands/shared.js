@@ -2,12 +2,23 @@
 
 const { PermissionFlagsBits, MessageFlags } = require('discord.js');
 const entitlement = require('../lib/entitlement');
+const hosted = require('../lib/hosted');
 const store = require('../lib/store');
 const games = require('../lib/games');
 const embeds = require('../lib/embeds');
 const config = require('../config');
 
 const EPHEMERAL = MessageFlags.Ephemeral;
+
+// Put behind what takes the Pro plan. A bot you run yourself has all of it.
+const PRO_MARK = hosted ? ' (Pro)' : '';
+
+const RANGE_CHOICES = [
+  { name: 'Last 24 hours', value: '24h' },
+  { name: `Last 7 days${PRO_MARK}`, value: '7d' },
+  { name: `Last 30 days${PRO_MARK}`, value: '30d' },
+  { name: `Last 90 days${PRO_MARK}`, value: '90d' },
+];
 
 function isManager(interaction) {
   return Boolean(
@@ -48,7 +59,8 @@ async function getPlan(interaction) {
 }
 
 async function denyWithUpsell(interaction, reason, plan) {
-  const payload = { embeds: [embeds.upsellEmbed(reason, plan)] };
+  // With Pro this is simply the limit, and there is nothing left to offer.
+  const payload = plan.isPro ? { content: reason } : { embeds: [embeds.upsellEmbed(reason, plan)] };
 
   if (interaction.deferred || interaction.replied) {
     await interaction.editReply(payload);
@@ -118,6 +130,8 @@ function planFooter(plan) {
 
 module.exports = {
   EPHEMERAL,
+  PRO_MARK,
+  RANGE_CHOICES,
   isManager,
   requireManager,
   requireGuild,

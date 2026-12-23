@@ -33,6 +33,22 @@ function dueForRefresh(lastUpdatedAt, refreshMinutes) {
   return ageMs >= refreshMinutes * 60 * 1000;
 }
 
+/*
+  Whether a channel or message should keep its last value for now, because the data
+  of one of its servers is missing and probably back in a minute.
+
+  It is not marked as updated, so the next tick tries again. After as long as a
+  reading may be old the wait is over, and it shows that there is no data.
+*/
+function shouldWait(row, itsServers, snapshots, refreshMinutes) {
+  if (!row.last_updated_at || !itsServers.some(({ address }) => servers.isShortGap(snapshots.get(address)))) {
+    return false;
+  }
+
+  const overdueMs = Date.now() - new Date(row.last_updated_at).getTime() - refreshMinutes * 60 * 1000;
+  return overdueMs < config.maxServerAgeSeconds * 1000;
+}
+
 async function refreshGuild(client, guildRow) {
   const guildId = guildRow.guild_id;
   const plan = await entitlement.getGuildPlan(guildId);
@@ -46,29 +62,30 @@ async function refreshGuild(client, guildRow) {
     return;
   }
 
-  const tracked = await store.listTracked(guildId);
-  const snapshots = await servers.getSnapshots(tracked.map((row) => ({ game: row.game, address: row.address })));
-
-  await refreshCounters(guild, plan, tracked, snapshots);
-  await refreshMessages(guild, plan, tracked, snapshots);
-}
-
-async function refreshCounters(guild, plan, tracked, snapshots) {
-  const counters = await store.listCounters(guild.id);
-  const trackedById = new Map(tracked.map((row) => [Number(row.id), row]));
-
   /*
     Over-limit rows are skipped rather than deleted when a guild drops to Free.
     Deleting would destroy configuration the moment a card expires; skipping
     means resubscribing brings everything back exactly as it was.
   */
-  const allowed = counters.slice(0, plan.limits.counterChannels);
+  const isDue = (row) => dueForRefresh(row.last_updated_at, plan.limits.refreshMinutes);
+  const counters = (await store.listCounters(guildId)).slice(0, plan.limits.counterChannels).filter(isDue);
+  const messages = (await store.listStatusMessages(guildId)).slice(0, plan.limits.statusMessages).filter(isDue);
 
-  for (const row of allowed) {
-    if (!dueForRefresh(row.last_updated_at, plan.limits.refreshMinutes)) {
-      continue;
-    }
+  if (counters.length === 0 && messages.length === 0) {
+    return;
+  }
 
+  const tracked = await store.listTracked(guildId);
+  const snapshots = await servers.getTrackedSnapshots(tracked);
+
+  await refreshCounters(guild, plan, counters, tracked, snapshots);
+  await refreshMessages(guild, plan, messages, tracked, snapshots);
+}
+
+async function refreshCounters(guild, plan, counters, tracked, snapshots) {
+  const trackedById = new Map(tracked.map((row) => [Number(row.id), row]));
+
+  for (const row of counters) {
     const target = row.tracked_server_id ? trackedById.get(Number(row.tracked_server_id)) : null;
 
     if (row.tracked_server_id && !target) {
@@ -76,7 +93,11 @@ async function refreshCounters(guild, plan, tracked, snapshots) {
       continue;
     }
 
-    const name = row.tracked_server_id
+    if (shouldWait(row, target ? [target] : tracked, snapshots, plan.limits.refreshMinutes)) {
+      continue;
+    }
+
+    const name = target
       ? templates.renderServerTemplate(row.name_template, snapshots.get(target.address), target)
       : templates.renderTotalTemplate(row.name_template, snapshots, tracked);
 
@@ -117,13 +138,46 @@ async function refreshCounters(guild, plan, tracked, snapshots) {
   }
 }
 
-async function refreshMessages(guild, plan, tracked, snapshots) {
-  const messages = await store.listStatusMessages(guild.id);
-  const trackedById = new Map(tracked.map((row) => [Number(row.id), row]));
-  const allowed = messages.slice(0, plan.limits.statusMessages);
+function buildMessage(guild, plan, row, target, tracked, snapshots) {
+  if (!target) {
+    return { embeds: [embeds.serverListEmbed(tracked, snapshots, { title: `${guild.name} servers` })] };
+  }
 
-  for (const row of allowed) {
-    if (!dueForRefresh(row.last_updated_at, plan.limits.refreshMinutes)) {
+  const snapshot = snapshots.get(target.address);
+
+  if (row.mode === 'graph') {
+    /*
+      A graph range the guild no longer has (Pro lapsed on a 30d message)
+      falls back to the widest range the current plan does allow, rather
+      than either failing forever or silently keeping a Pro feature.
+    */
+    const requested = row.graph_range || '24h';
+    const range = plan.limits.graphRanges.includes(requested)
+      ? requested
+      : plan.limits.graphRanges[plan.limits.graphRanges.length - 1];
+
+    return live.buildGraphMessage(target, snapshot, range, plan);
+  }
+
+  const embed = embeds.serverEmbed(snapshot, { game: target.game });
+  embed.setFooter({ text: `Updates every ${plan.limits.refreshMinutes} min - gamequery.dev` });
+  return { embeds: [embed] };
+}
+
+async function refreshMessages(guild, plan, messages, tracked, snapshots) {
+  const trackedById = new Map(tracked.map((row) => [Number(row.id), row]));
+
+  for (const row of messages) {
+    // A list shows every server of the guild, everything else exactly one.
+    const isList = row.mode === 'list' || !row.tracked_server_id;
+    const target = isList ? null : trackedById.get(Number(row.tracked_server_id));
+
+    if (!isList && (!target || (row.mode === 'graph' && !target.server_id))) {
+      await store.dropStatusMessage(row.id);
+      continue;
+    }
+
+    if (shouldWait(row, target ? [target] : tracked, snapshots, plan.limits.refreshMinutes)) {
       continue;
     }
 
@@ -149,51 +203,10 @@ async function refreshMessages(guild, plan, tracked, snapshots) {
       continue;
     }
 
-    let payload;
-
-    /*
-      Building the payload can throw (a graph render, a missing tracked row),
-      and until this try existed a single bad message aborted every remaining
-      counter and message for that guild on that tick.
-    */
+    // Building the message can throw as well (a graph render), and one bad
+    // message must not stop the rest of the guild.
     try {
-    if (row.mode === 'list' || !row.tracked_server_id) {
-      payload = { embeds: [embeds.serverListEmbed(tracked, snapshots, { title: `${guild.name} servers` })] };
-    } else {
-      const target = trackedById.get(Number(row.tracked_server_id));
-
-      if (!target) {
-        await store.dropStatusMessage(row.id);
-        continue;
-      }
-
-      const snapshot = snapshots.get(target.address);
-
-      if (row.mode === 'graph') {
-        if (!target.server_id) {
-          await store.dropStatusMessage(row.id);
-          continue;
-        }
-
-        /*
-          A graph range the guild no longer has (Pro lapsed on a 30d message)
-          falls back to the widest range the current plan does allow, rather
-          than either failing forever or silently keeping a Pro feature.
-        */
-        const requested = row.graph_range || '24h';
-        const allowed = plan.limits.graphRanges.includes(requested)
-          ? requested
-          : plan.limits.graphRanges[plan.limits.graphRanges.length - 1];
-
-        payload = await live.buildGraphMessage(target, snapshot, allowed, plan);
-      } else {
-        const embed = embeds.serverEmbed(snapshot, { game: target.game });
-        embed.setFooter({ text: `Updates every ${plan.limits.refreshMinutes} min - gamequery.dev` });
-        payload = { embeds: [embed] };
-      }
-    }
-
-      await message.edit(payload);
+      await message.edit(await buildMessage(guild, plan, row, target, tracked, snapshots));
       await store.touchStatusMessage(row.id);
     } catch (error) {
       const streak = await store.failStatusMessage(row.id);
@@ -207,7 +220,7 @@ async function refreshMessages(guild, plan, tracked, snapshots) {
 }
 
 async function tick(client) {
-  const guilds = await store.guildsWithWork();
+  const guilds = await entitlement.proFirst(await store.guildsWithWork());
 
   for (const guildRow of guilds) {
     try {

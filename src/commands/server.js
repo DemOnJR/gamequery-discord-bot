@@ -46,7 +46,7 @@ async function execute(interaction) {
   await interaction.deferReply();
 
   const { address } = validation;
-  const snapshot = await servers.getSnapshot(address, gameId);
+  let snapshot = await servers.getSnapshot(address, gameId);
   let note = null;
 
   /*
@@ -54,20 +54,15 @@ async function execute(interaction) {
     here is the whole point of the command being free: GameQuery starts checking
     it, and the next /server call has real data.
   */
-  if (!snapshot || !snapshot.known) {
+  if (!snapshot.known && !snapshot.unavailable) {
     const serverId = await servers.ensureTracked(gameId, address);
+    await history.backfill(serverId, address).catch(() => 0);
 
-    if (serverId) {
-      await history.backfillFromProbeAttempts(serverId, address).catch(() => 0);
-    }
-
+    snapshot = await servers.getSnapshot(address, gameId);
     note = 'This server was not being watched yet, so it has just been queued. Run the command again in a minute or two.';
   }
 
-  const fresh = snapshot && snapshot.known ? snapshot : await servers.getSnapshot(address, gameId);
-  fresh.game = fresh.game || gameId;
-
-  const embed = embeds.serverEmbed(fresh, { game: gameId, note });
+  const embed = embeds.serverEmbed(snapshot, { game: gameId, note });
 
   if (interaction.inGuild()) {
     const tracked = await store.getTracked(interaction.guildId, address);

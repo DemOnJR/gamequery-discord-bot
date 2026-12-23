@@ -6,13 +6,14 @@ const servers = require('../lib/servers');
 const history = require('../lib/history');
 const games = require('../lib/games');
 const embeds = require('../lib/embeds');
+const hosted = require('../lib/hosted');
 const config = require('../config');
 
 // /players -------------------------------------------------------------------
 
 const playersData = new SlashCommandBuilder()
   .setName('players')
-  .setDescription('Who is on the server right now (Pro)')
+  .setDescription(`Who is on the server right now${shared.PRO_MARK}`)
   .addStringOption((option) => option
     .setName('server')
     .setDescription('Tracked server')
@@ -46,8 +47,15 @@ async function executePlayers(interaction) {
 
   const snapshot = await servers.getSnapshot(tracked.address, tracked.game);
 
-  if (!snapshot || !snapshot.online) {
+  if (snapshot.offline) {
     await interaction.editReply(`**${tracked.label || tracked.address}** is not reachable right now.`);
+    return;
+  }
+
+  if (!snapshot.online) {
+    await interaction.editReply(
+      `There is no live data for **${tracked.label || tracked.address}** right now. Try again in a few minutes.`
+    );
     return;
   }
 
@@ -90,7 +98,7 @@ async function executePlayers(interaction) {
 
 const exportData = new SlashCommandBuilder()
   .setName('export')
-  .setDescription('Download the player history as CSV (Pro)')
+  .setDescription(`Download the player history as CSV${shared.PRO_MARK}`)
   .addStringOption((option) => option
     .setName('server')
     .setDescription('Tracked server')
@@ -217,14 +225,18 @@ async function executeHelp(interaction) {
         name: 'Everything else',
         value: [
           '`/server` query any server, tracked or not',
-          '`/players` who is on right now (Pro)',
-          '`/alert add` get pinged on offline, online, full or a player threshold (Pro)',
-          '`/graph compare` several servers on one chart (Pro)',
-          '`/graph peak` the busiest hour of your day (Pro)',
-          '`/export` the raw history as CSV (Pro)',
+          `\`/players\` who is on right now${shared.PRO_MARK}`,
+          `\`/alert add\` get pinged on offline, online, full or a player threshold${shared.PRO_MARK}`,
+          `\`/graph compare\` several servers on one chart${shared.PRO_MARK}`,
+          `\`/graph peak\` the busiest hour of your day${shared.PRO_MARK}`,
+          `\`/export\` the raw history as CSV${shared.PRO_MARK}`,
           '`/games` search supported games',
         ].join('\n'),
-      },
+      }
+    );
+
+  if (hosted) {
+    embed.addFields(
       {
         name: 'Free',
         value: `${free.trackedServers} servers · ${free.counterChannels} counter · ${free.statusMessages} live message · 24h graphs · ${free.refreshMinutes} min refresh`,
@@ -240,12 +252,13 @@ async function executeHelp(interaction) {
         value: `7-day free trial at ${config.proUpgradeUrl || `${config.siteUrl}/dashboard/billing`}, then \`/link\` and \`/pro claim\`. One subscription covers ${config.proGuildLimit} Discord servers.`,
       }
     );
+  }
 
   if (config.inviteUrl) {
     embed.addFields({ name: 'Add it to another Discord', value: config.inviteUrl });
   }
 
-  if (plan) {
+  if (hosted && plan) {
     embed.setFooter({ text: `This Discord is on ${plan.limits.name}.` });
   }
 

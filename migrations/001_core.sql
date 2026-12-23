@@ -1,9 +1,7 @@
 -- GameQuery Discord bot: core schema.
 --
--- Self-contained on purpose. Everything the bot needs is created here, and
--- nothing references a table belonging to the gamequery.dev platform, so a
--- self-hosted copy pointed at an empty Postgres works exactly like the hosted
--- one. The bot applies this itself at boot; there is no separate migrate step.
+-- Everything the bot needs is created here, so it runs on an empty Postgres. The
+-- bot applies this itself at boot; there is no separate migrate step.
 --
 -- The one thing worth understanding is gq_servers. Player history is keyed on
 -- it rather than on a guild, which means two Discord servers tracking the same
@@ -26,44 +24,11 @@ CREATE TABLE IF NOT EXISTS gq_servers (
 
 CREATE INDEX IF NOT EXISTS idx_gq_servers_address ON gq_servers (address);
 
--- Account linking ------------------------------------------------------------
-
-CREATE TABLE IF NOT EXISTS discord_account_links (
-    discord_user_id VARCHAR(32) PRIMARY KEY,
-    user_email VARCHAR(255) NOT NULL,
-    discord_username VARCHAR(64),
-    linked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
-CREATE INDEX IF NOT EXISTS idx_discord_account_links_email
-    ON discord_account_links (lower(user_email));
-
-CREATE TABLE IF NOT EXISTS discord_link_codes (
-    code VARCHAR(16) PRIMARY KEY,
-    discord_user_id VARCHAR(32) NOT NULL,
-    discord_username VARCHAR(64),
-    guild_id VARCHAR(32),
-    expires_at TIMESTAMPTZ NOT NULL,
-    consumed_at TIMESTAMPTZ,
-    consumed_by_email VARCHAR(255),
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
-CREATE INDEX IF NOT EXISTS idx_discord_link_codes_expires ON discord_link_codes (expires_at);
-CREATE INDEX IF NOT EXISTS idx_discord_link_codes_discord_user
-    ON discord_link_codes (discord_user_id, created_at DESC);
-
 -- Guilds ---------------------------------------------------------------------
 
 CREATE TABLE IF NOT EXISTS discord_guilds (
     guild_id VARCHAR(32) PRIMARY KEY,
     guild_name VARCHAR(255),
-    pro_discord_user_id VARCHAR(32),
-    pro_email VARCHAR(255),
-    pro_active BOOLEAN NOT NULL DEFAULT FALSE,
-    pro_claimed_at TIMESTAMPTZ,
-    pro_checked_at TIMESTAMPTZ,
     timezone VARCHAR(64) NOT NULL DEFAULT 'UTC',
     joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     left_at TIMESTAMPTZ,
@@ -71,8 +36,6 @@ CREATE TABLE IF NOT EXISTS discord_guilds (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX IF NOT EXISTS idx_discord_guilds_pro_email
-    ON discord_guilds (lower(pro_email)) WHERE pro_email IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_discord_guilds_active
     ON discord_guilds (left_at) WHERE left_at IS NULL;
 
@@ -238,7 +201,6 @@ DECLARE
     target TEXT;
 BEGIN
     FOREACH target IN ARRAY ARRAY[
-        'discord_account_links',
         'discord_guilds',
         'discord_tracked_servers',
         'discord_counter_channels',

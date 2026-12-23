@@ -56,33 +56,6 @@ const { version } = require('../package.json');
 const config = {
   version,
 
-  /*
-    Where live server data comes from.
-
-    `api`    the public gamequery.dev API. The default, and the only mode a
-             self-hosted copy can use.
-    `direct` only for the copy we host ourselves. Skips the HTTP hop and the API
-             quota.
-
-    A gamequery.dev API key is required either way. The bot is a client of the
-    service; it never contacts a game server itself.
-  */
-  source: String(process.env.GAMEQUERY_SOURCE || 'api').trim().toLowerCase(),
-
-  /*
-    How the Free/Pro split is decided.
-
-    `unlimited` every feature is on. This is the default, and it is what a
-                self-hosted copy gets: you brought your own gamequery.dev API
-                key and you are paying for your own hosting, so there is
-                nothing left to meter. It also means the bot needs no billing
-                tables, which a self-hoster's database does not have.
-
-    `hosted`    Pro is granted by an active API PRO subscription, checked
-                against the billing tables. Only the instance we run sets this.
-  */
-  planMode: String(process.env.PLAN_MODE || 'unlimited').trim().toLowerCase(),
-
   api: {
     baseUrl: (process.env.GAMEQUERY_API_URL || 'https://api.gamequery.dev').replace(/\/+$/, ''),
     token: String(process.env.GAMEQUERY_API_TOKEN || '').trim(),
@@ -96,26 +69,18 @@ const config = {
   /*
     The bot's own application id.
 
-    DISCORD_CLIENT_ID is the WEBSITE's Discord login app, and on gamequery.dev
-    that is a different application from the one the bot token belongs to. Using
-    it here produced an invite link for an app with no bot user: clicking it
-    appeared to work and added nothing, and the bot showed as offline because it
-    was never in the guild at all.
-
-    So this is only a fallback. setClientId() overwrites it at boot with
-    client.application.id, which comes from the token and therefore cannot
-    disagree with the bot that is actually running.
+    This is only a fallback. DISCORD_CLIENT_ID often belongs to another
+    application, such as the login of a website, and an invite link for an app
+    without a bot user looks fine but adds nothing. setClientId() overwrites it at
+    boot with client.application.id, which comes from the token and therefore
+    cannot disagree with the bot that is actually running.
   */
   clientId: process.env.DISCORD_BOT_CLIENT_ID || process.env.DISCORD_CLIENT_ID || '',
   siteUrl: (process.env.SITE_URL || 'https://gamequery.dev').replace(/\/+$/, ''),
   proUpgradeUrl: process.env.PRO_UPGRADE_URL || '',
   supportInviteUrl: process.env.SUPPORT_INVITE_URL || '',
 
-  /*
-    DATABASE_URL is the one a self-hoster sets. The DB_* variables are how the
-    hosted deployment already supplies credentials, so both are accepted rather
-    than forcing one environment to carry the other's shape.
-  */
+  // Either DATABASE_URL or the separate DB_* values.
   db: {
     connectionString: process.env.DATABASE_URL || '',
     host: process.env.DB_HOST || 'postgres',
@@ -127,14 +92,6 @@ const config = {
     max: int(process.env.DB_CONNECTION_LIMIT, 8),
   },
 
-  redis: {
-    host: process.env.REDIS_HOST || 'redis',
-    port: int(process.env.REDIS_PORT, 6379),
-    password: process.env.REDIS_PASSWORD || undefined,
-    database: int(process.env.REDIS_DB, 1),
-    keyPrefix: process.env.REDIS_KEY_PREFIX || 'API_V1_',
-  },
-
   // A reading older than this many seconds is reported as stale, not live.
   maxServerAgeSeconds: int(process.env.MAX_SERVER_AGE_SECONDS, 600),
 
@@ -143,7 +100,6 @@ const config = {
     counterSeconds: int(process.env.COUNTER_TICK_SECONDS, 60),
     statusSeconds: int(process.env.STATUS_TICK_SECONDS, 60),
     alertSeconds: int(process.env.ALERT_TICK_SECONDS, 120),
-    entitlementMinutes: int(process.env.ENTITLEMENT_INTERVAL_MINUTES, 15),
     pruneHours: int(process.env.PRUNE_INTERVAL_HOURS, 6),
     reportSeconds: int(process.env.REPORT_TICK_SECONDS, 300),
   },
@@ -151,7 +107,6 @@ const config = {
   retention: {
     sampleDays: int(process.env.SAMPLE_RETENTION_DAYS, 35),
     hourlyDays: int(process.env.HOURLY_RETENTION_DAYS, 400),
-    linkCodeMinutes: int(process.env.LINK_CODE_TTL_MINUTES, 15),
   },
 
   fontDir: process.env.FONT_DIR || '/usr/share/fonts/dejavu',

@@ -18,7 +18,7 @@ const embeds = require('../lib/embeds');
 
 const data = new SlashCommandBuilder()
   .setName('report')
-  .setDescription('Scheduled player and uptime summaries (Pro)')
+  .setDescription(`Scheduled player and uptime summaries${shared.PRO_MARK}`)
   .addSubcommand((sub) => sub
     .setName('add')
     .setDescription('Post a recurring summary in a channel')

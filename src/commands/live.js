@@ -40,12 +40,7 @@ const data = new SlashCommandBuilder()
     .addStringOption((option) => option
       .setName('range')
       .setDescription('How far back to plot')
-      .addChoices(
-        { name: 'Last 24 hours', value: '24h' },
-        { name: 'Last 7 days (Pro)', value: '7d' },
-        { name: 'Last 30 days (Pro)', value: '30d' },
-        { name: 'Last 90 days (Pro)', value: '90d' }
-      ))
+      .addChoices(...shared.RANGE_CHOICES))
     .addChannelOption((option) => option
       .setName('channel')
       .setDescription('Where to post it (defaults to here)')))

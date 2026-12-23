@@ -5,6 +5,7 @@ const { EmbedBuilder } = require('discord.js');
 const db = require('../lib/db');
 const store = require('../lib/store');
 const servers = require('../lib/servers');
+const entitlement = require('../lib/entitlement');
 const embeds = require('../lib/embeds');
 const games = require('../lib/games');
 
@@ -17,16 +18,34 @@ const games = require('../lib/games');
   two minutes for a week. The first pass after an alert is created records the
   state without firing, so adding an alert to an already-offline server does
   not immediately ping the room about something the room already knows.
-*/
 
-const DROP_AFTER_FAILURES = 5;
+  Having no data is not a state. The alert is skipped then and keeps what it saw
+  last, so a gap in the data pings nobody, and a server that really went down
+  during the gap is still reported once the data is back.
+
+  A message that is due but cannot be sent yet is not lost either. The new state is
+  only saved once the message is out, so the next pass tries again for as long as
+  there is still something to report.
+*/
 
 function mapFingerprint(map) {
   return crypto.createHash('sha1').update(String(map)).digest('hex').slice(0, 16);
 }
 
+/*
+  Whether there is something to compare with the last pass.
+
+  A server that was up a moment ago and now has no record of ever answering was not
+  seen going down, so that says nothing.
+*/
+function canJudge(alert, snapshot) {
+  const startedOver = alert.last_state === 'up' && snapshot && snapshot.offline && !snapshot.lastOnlineAt;
+
+  return servers.isDefinite(snapshot) && !startedOver;
+}
+
 function currentState(alert, snapshot) {
-  if (!snapshot) {
+  if (!servers.isDefinite(snapshot)) {
     return 'unknown';
   }
 
@@ -159,22 +178,19 @@ function buildEmbed(alert, snapshot) {
   return embed;
 }
 
-/*
-  Only guilds on Pro have alerts at all, so the query joins on pro_active
-  rather than filtering in JavaScript: a lapsed subscription stops the pings
-  without needing anything deleted.
-*/
 async function loadActiveAlerts() {
-  return db.rows(
+  const rows = await db.rows(
     `SELECT a.*, t.address, t.game, t.label
      FROM discord_alerts a
      JOIN discord_tracked_servers t ON t.id = a.tracked_server_id
      JOIN discord_guilds g ON g.guild_id = a.guild_id
      WHERE a.is_active = TRUE
        AND g.left_at IS NULL
-       AND g.pro_active = TRUE
      ORDER BY a.guild_id, a.id`
   );
+
+  // A plan that ends stops the pings without needing anything deleted.
+  return entitlement.onlyPro(rows);
 }
 
 async function tick(client) {
@@ -184,11 +200,16 @@ async function tick(client) {
     return { evaluated: 0, fired: 0 };
   }
 
-  const snapshots = await servers.getSnapshots(alerts.map((row) => ({ game: row.game, address: row.address })));
+  const snapshots = await servers.getTrackedSnapshots(alerts);
   let fired = 0;
 
   for (const alert of alerts) {
     const snapshot = snapshots.get(alert.address);
+
+    if (!canJudge(alert, snapshot)) {
+      continue;
+    }
+
     const next = currentState(alert, snapshot);
     const previous = alert.last_state;
 
@@ -200,9 +221,6 @@ async function tick(client) {
     }
 
     if (inCooldown(alert)) {
-      // The state is still recorded so the next genuine transition is seen,
-      // but the message is suppressed.
-      await store.setAlertState(alert.id, next, false);
       continue;
     }
 
@@ -210,7 +228,6 @@ async function tick(client) {
       || await client.guilds.fetch(alert.guild_id).catch(() => null);
 
     if (!guild) {
-      await store.setAlertState(alert.id, next, false);
       continue;
     }
 
@@ -234,11 +251,10 @@ async function tick(client) {
       fired += 1;
     } catch (error) {
       console.error(`[alerts] send failed for alert ${alert.id}: ${error.message}`);
-      await store.setAlertState(alert.id, next, false);
     }
   }
 
   return { evaluated: alerts.length, fired };
 }
 
-module.exports = { tick, currentState, shouldFire, DROP_AFTER_FAILURES };
+module.exports = { tick, currentState, shouldFire };

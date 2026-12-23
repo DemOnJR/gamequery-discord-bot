@@ -1,6 +1,7 @@
 'use strict';
 
 const store = require('../lib/store');
+const entitlement = require('../lib/entitlement');
 const reports = require('../lib/reports');
 
 /*
@@ -12,7 +13,7 @@ const reports = require('../lib/reports');
   produce a duplicate digest.
 */
 async function tick(client) {
-  const due = await store.dueReports();
+  const due = await entitlement.onlyPro(await store.dueReports());
 
   if (due.length === 0) {
     return { sent: 0 };

@@ -23,7 +23,7 @@ ENV NODE_ENV=production \
 
 # Fails the build if a slash command Discord would reject, the name renderer,
 # the alert transitions, guild isolation or the chart renderer are broken.
-RUN node scripts/selfcheck.js
+RUN npm run check
 
 EXPOSE 8081
 USER node

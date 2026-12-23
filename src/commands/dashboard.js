@@ -18,6 +18,7 @@ const servers = require('../lib/servers');
 const history = require('../lib/history');
 const embeds = require('../lib/embeds');
 const games = require('../lib/games');
+const hosted = require('../lib/hosted');
 const config = require('../config');
 
 /*
@@ -77,17 +78,11 @@ async function buildOverview(guild, plan) {
     24
   );
 
-  let online = 0;
-  let players = 0;
+  const now = embeds.totals(tracked, snapshots);
 
   const lines = tracked.map((row) => {
     const snapshot = snapshots.get(row.address);
     const stat = row.server_id ? stats.get(Number(row.server_id)) : null;
-
-    if (snapshot && snapshot.online) {
-      online += 1;
-      players += snapshot.players || 0;
-    }
 
     const label = embeds.safeValue(row.label || (snapshot && snapshot.name) || row.address, 44);
     const uptime = stat && stat.uptimePercent !== null ? `${stat.uptimePercent.toFixed(1)}%` : '--';
@@ -99,7 +94,7 @@ async function buildOverview(guild, plan) {
   });
 
   const embed = new EmbedBuilder()
-    .setColor(online > 0 ? embeds.COLORS.online : embeds.COLORS.flat)
+    .setColor(now.online > 0 ? embeds.COLORS.online : embeds.COLORS.flat)
     .setTitle(`${guild.name} · control panel`.slice(0, 250))
     .setDescription(
       lines.length > 0
@@ -107,22 +102,29 @@ async function buildOverview(guild, plan) {
         : 'No servers tracked yet. Press **Add server** to start, or run `/track add`.'
     )
     .addFields(
-      { name: 'Right now', value: `**${players}** players across **${online}/${tracked.length}** servers`, inline: false },
+      {
+        name: 'Right now',
+        value: now.certain ? `**${now.players}** players across **${now.online}/${now.servers}** servers` : 'No live data',
+        inline: false,
+      },
       { name: 'Plan', value: planLine(plan, { tracked: tracked.length, counters, messages, alerts }), inline: false }
     )
     .setFooter({ text: `${games.count()} games supported · gamequery.dev` })
     .setTimestamp(new Date());
 
-  const rows = [
-    new ActionRowBuilder().addComponents(
-      new ButtonBuilder().setCustomId(ID.refresh).setLabel('Refresh').setStyle(ButtonStyle.Secondary).setEmoji('🔄'),
-      new ButtonBuilder().setCustomId(ID.add).setLabel('Add server').setStyle(ButtonStyle.Primary).setEmoji('➕'),
-      new ButtonBuilder()
-        .setLabel(plan.isPro ? 'Manage plan' : 'Get Pro')
-        .setStyle(ButtonStyle.Link)
-        .setURL(config.proUpgradeUrl || `${config.siteUrl}/dashboard/billing`)
-    ),
+  const buttons = [
+    new ButtonBuilder().setCustomId(ID.refresh).setLabel('Refresh').setStyle(ButtonStyle.Secondary).setEmoji('🔄'),
+    new ButtonBuilder().setCustomId(ID.add).setLabel('Add server').setStyle(ButtonStyle.Primary).setEmoji('➕'),
   ];
+
+  if (hosted) {
+    buttons.push(new ButtonBuilder()
+      .setLabel(plan.isPro ? 'Manage plan' : 'Get Pro')
+      .setStyle(ButtonStyle.Link)
+      .setURL(config.proUpgradeUrl || `${config.siteUrl}/dashboard/billing`));
+  }
+
+  const rows = [new ActionRowBuilder().addComponents(...buttons)];
 
   if (tracked.length > 0) {
     rows.push(new ActionRowBuilder().addComponents(
@@ -420,9 +422,7 @@ async function handleModal(interaction) {
     addedBy: interaction.user.id,
   });
 
-  if (serverId) {
-    await history.backfillFromProbeAttempts(serverId, validation.address).catch(() => 0);
-  }
+  await history.backfill(serverId, validation.address).catch(() => 0);
 
   await interaction.editReply(
     `Now tracking **${embeds.safeValue(label || validation.address, 80)}**. `

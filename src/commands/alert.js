@@ -18,7 +18,7 @@ const NEEDS_THRESHOLD = new Set(['players_above', 'players_below']);
 
 const data = new SlashCommandBuilder()
   .setName('alert')
-  .setDescription('Get pinged when a server changes state (Pro)')
+  .setDescription(`Get pinged when a server changes state${shared.PRO_MARK}`)
   .addSubcommand((sub) => sub
     .setName('add')
     .setDescription('Add an alert')
