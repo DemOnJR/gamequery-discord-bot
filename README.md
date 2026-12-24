@@ -84,7 +84,7 @@ twelve commands to memorise.
 
 ### You will need
 
-- **Node.js 20+** (or Docker)
+- **Node.js 24** (or Docker)
 - **PostgreSQL 13+** — an empty database is fine, the bot creates its own schema
 - **A Discord bot token** — [Developer Portal](https://discord.com/developers/applications)
   → your app → Bot → Reset Token
