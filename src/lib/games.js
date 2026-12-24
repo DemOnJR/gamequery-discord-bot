@@ -6,6 +6,24 @@ const config = require('../config');
 let catalog = [];
 let byId = new Map();
 
+/*
+  The API knows these games, but GameQuery gets no readings for them at the
+  moment. A server of theirs would never show up as online, so the bot does not
+  offer them. Take a game out of here once its servers can be read again.
+*/
+const WITHOUT_READINGS = new Set([
+  'asa',
+  'discord',
+  'farmingsimulator19',
+  'farmingsimulator22',
+  'geneshift',
+  'mutantfactions',
+  'palworld',
+  'shootmania',
+  'trackmania2',
+  'trackmaniaforever',
+]);
+
 // A short list that covers most of what Discord communities actually run, used
 // to order autocomplete so the common answer is the first one offered.
 const POPULAR = [
@@ -40,11 +58,7 @@ function load() {
       throw new Error('games.json is not an array');
     }
 
-    catalog = parsed
-      .filter((entry) => entry && typeof entry.id === 'string')
-      .map((entry) => ({ id: String(entry.id), name: String(entry.name || entry.id) }));
-
-    byId = new Map(catalog.map((entry) => [entry.id.toLowerCase(), entry]));
+    use(parsed);
     console.log(`[games] loaded ${catalog.length} games from ${config.gamesJsonPath}`);
   } catch (error) {
     console.error(`[games] failed to load ${config.gamesJsonPath}:`, error.message);
@@ -55,8 +69,19 @@ function load() {
   return catalog;
 }
 
+// The names of all games stay known, for servers that were added earlier.
+function use(entries) {
+  const all = entries
+    .filter((entry) => entry && typeof entry.id === 'string')
+    .map((entry) => ({ id: String(entry.id), name: String(entry.name || entry.id) }));
+
+  byId = new Map(all.map((entry) => [entry.id.toLowerCase(), entry]));
+  catalog = all.filter((entry) => !WITHOUT_READINGS.has(entry.id));
+}
+
 function isValidGame(gameId) {
-  return byId.has(String(gameId || '').toLowerCase());
+  const game = getGame(gameId);
+  return Boolean(game) && !WITHOUT_READINGS.has(game.id);
 }
 
 function getGame(gameId) {
@@ -72,7 +97,7 @@ function search(term, limit = 25) {
   const needle = String(term || '').trim().toLowerCase();
 
   if (!needle) {
-    const popular = POPULAR.map((id) => byId.get(id)).filter(Boolean);
+    const popular = POPULAR.filter(isValidGame).map(getGame);
     const rest = catalog.filter((entry) => !POPULAR.includes(entry.id));
     return popular.concat(rest).slice(0, limit);
   }
@@ -98,8 +123,9 @@ function count() {
   return catalog.length;
 }
 
+// Every game with its name, also those that are not offered.
 function all() {
-  return catalog.slice();
+  return [...byId.values()];
 }
 
 /*
@@ -108,17 +134,11 @@ function all() {
   would otherwise reject a game the API had since added.
 */
 function replace(entries) {
-  const next = (Array.isArray(entries) ? entries : [])
-    .filter((entry) => entry && typeof entry.id === 'string')
-    .map((entry) => ({ id: String(entry.id), name: String(entry.name || entry.id) }));
-
-  if (next.length === 0) {
-    return catalog.length;
+  if (Array.isArray(entries) && entries.some((entry) => entry && typeof entry.id === 'string')) {
+    use(entries);
   }
 
-  catalog = next;
-  byId = new Map(catalog.map((entry) => [entry.id.toLowerCase(), entry]));
   return catalog.length;
 }
 
-module.exports = { load, isValidGame, getGame, gameName, search, count, all, replace };
+module.exports = { load, isValidGame, getGame, gameName, search, count, all, replace, WITHOUT_READINGS };

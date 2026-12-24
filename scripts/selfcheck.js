@@ -1262,6 +1262,26 @@ check('the games catalogue loads and searches', () => {
   defaults.forEach((game) => assert.ok(games.isValidGame(game.id), `${game.id} is not in the catalogue`));
 });
 
+check('games without readings are not offered', () => {
+  games.load();
+  // The list from the API has them too.
+  games.replace(games.all());
+
+  const offered = new Set(games.search('', 1000).map((game) => game.id));
+  assert.strictEqual(games.count(), offered.size);
+  assert.strictEqual(games.count(), games.all().length - games.WITHOUT_READINGS.size);
+
+  games.WITHOUT_READINGS.forEach((id) => {
+    assert.ok(games.getGame(id), `${id} is not in the catalogue`);
+    assert.ok(!offered.has(id), `${id} is offered`);
+    assert.ok(!games.search(id, 1000).some((game) => game.id === id), `${id} is offered in a search`);
+    assert.strictEqual(games.isValidGame(id.toUpperCase()), false);
+  });
+
+  // A server that was added earlier still shows the name of its game.
+  assert.strictEqual(games.gameName('palworld'), 'Palworld');
+});
+
 // --- Result -----------------------------------------------------------------
 
 let current = null;

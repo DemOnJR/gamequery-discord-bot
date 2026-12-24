@@ -2,7 +2,7 @@
 
 Live game server status in Discord: channels whose name is the player count,
 messages that rewrite themselves, player and uptime graphs, and alerts.
-334 games, from Counter-Strike 1.6 to Rust, ARK, Minecraft and Palworld.
+340+ games, from Counter-Strike 1.6 to Rust, ARK and Minecraft.
 
 Run it yourself with the instructions below, or
 [invite the hosted one](https://gamequery.dev/discord/invite) and skip the
@@ -93,7 +93,7 @@ twelve commands to memorise.
 
 The API key is required. The bot never contacts a game server itself: every
 server reading comes from the gamequery.dev API, which is what lets it cover
-334 games without you opening a port, querying every server yourself, or
+340+ games without you opening a port, querying every server yourself, or
 getting your IP rate-limited by a game server. Without a key it will refuse to
 start rather than run and report every server as unknown.
 
