@@ -131,6 +131,7 @@ async function handleAdd(interaction) {
   await interaction.editReply(
     `Report **#${report.id}** added: a **${cadence}** summary in ${channel} at **${String(report.hour_utc).padStart(2, '0')}:00 UTC**`
     + `${role ? `, pinging ${role}` : ''}. Preview it now with \`/report preview\`.`
+    + shared.silentPingNote(interaction, role, permissions)
   );
 }
 

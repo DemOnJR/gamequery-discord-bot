@@ -246,11 +246,14 @@ async function addAlert({ guildId, trackedServerId, channelId, alertType, thresh
     one this guild owns. The command layer already resolves servers per guild,
     but an alert that pings a channel about another guild's server is exactly
     the bug worth making structurally impossible rather than merely unreachable.
+
+    It takes guild_id from the row and not from $1: a parameter that is inserted and
+    compared as well gets two different types, and Postgres refuses the statement.
   */
   return db.one(
     `INSERT INTO discord_alerts
        (guild_id, tracked_server_id, channel_id, alert_type, threshold, mention_role_id, cooldown_minutes)
-     SELECT $1, t.id, $3, $4, $5, $6, $7
+     SELECT t.guild_id, t.id, $3, $4, $5, $6, $7
      FROM discord_tracked_servers t
      WHERE t.id = $2 AND t.guild_id = $1
      RETURNING *`,

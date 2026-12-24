@@ -82,6 +82,24 @@ function refusedNote(row, permissions) {
 }
 
 /*
+  The message of a bot can name every role, but Discord only notifies one that everybody may
+  mention, unless the bot may mention all roles. A new role is not like that, so whoever wants
+  a ping has to know. And @everyone is not pinged as a role at all.
+*/
+function silentPingNote(interaction, role, permissions) {
+  if (role && role.id === interaction.guildId) {
+    return `\n⚠️ I can only ping single roles, so Discord will not notify ${role}. Choose another role for that.`;
+  }
+
+  if (!role || role.mentionable || permissions.has(PermissionFlagsBits.MentionEveryone)) {
+    return '';
+  }
+
+  return `\n⚠️ Discord will not notify ${role} yet. Turn on **Allow anyone to @mention this role** in the settings `
+    + 'of the role, or give me the permission **Mention @everyone, @here, and All Roles**.';
+}
+
+/*
   Autocomplete over the game catalogue. Discord gives 3 seconds and accepts at
   most 25 choices, so this stays a pure in-memory search.
 */
@@ -150,6 +168,7 @@ module.exports = {
   getPlan,
   denyWithUpsell,
   refusedNote,
+  silentPingNote,
   gameAutocomplete,
   trackedAutocomplete,
   resolveTracked,

@@ -15,6 +15,7 @@ const TYPE_CHOICES = [
 ];
 
 const NEEDS_THRESHOLD = new Set(['players_above', 'players_below']);
+const TO_POST = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks];
 
 const data = new SlashCommandBuilder()
   .setName('alert')
@@ -147,8 +148,8 @@ async function handleAdd(interaction) {
     ? channel.permissionsFor(me)
     : null;
 
-  if (!permissions || !permissions.has(PermissionFlagsBits.SendMessages)) {
-    await interaction.editReply(`I cannot post in ${channel}. Give me Send Messages there first.`);
+  if (!permissions || !permissions.has(TO_POST)) {
+    await interaction.editReply(`I need View Channel, Send Messages and Embed Links in ${channel}.`);
     return;
   }
 
@@ -176,6 +177,7 @@ async function handleAdd(interaction) {
     `Alert **#${alert.id}** added: ping ${role ? `${role}` : 'the channel'} in ${channel} when `
     + `**${tracked.label || tracked.address}** ${describe(alert)}. `
     + `It will not repeat within ${alert.cooldown_minutes} minutes.`
+    + shared.silentPingNote(interaction, role, permissions)
   );
 }
 

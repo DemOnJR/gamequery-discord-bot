@@ -463,12 +463,12 @@ check('upserts cannot rewrite another guild row', () => {
   });
 });
 
-check('no SQL is built by string interpolation', () => {
+function eachSql(look) {
   /*
-    Scans template literals that actually look like SQL, rather than any string
+    Takes template literals that actually look like SQL, rather than any string
     containing a SQL word: an error message reading "I could not delete the
     channel: ${err}" is English, not a query, and matching it would train
-    everyone to ignore this check.
+    everyone to ignore these checks.
   */
   const fs = require('fs');
   const dir = require('path').join(__dirname, '..', 'src');
@@ -491,16 +491,41 @@ check('no SQL is built by string interpolation', () => {
     literals.forEach((literal) => {
       const body = literal.slice(1, -1);
 
-      if (!SQL_START.test(body)) {
-        return;
+      if (SQL_START.test(body)) {
+        look(file, body);
       }
-
-      assert.ok(
-        !body.includes('${'),
-        `${file} interpolates a value into SQL instead of using a parameter:\n${body.slice(0, 120)}`
-      );
     });
   });
+}
+
+check('no SQL is built by string interpolation', () => {
+  eachSql((file, body) => {
+    assert.ok(
+      !body.includes('${'),
+      `${file} interpolates a value into SQL instead of using a parameter:\n${body.slice(0, 120)}`
+    );
+  });
+});
+
+check('no parameter is both inserted and compared', () => {
+  /*
+    Postgres gives a parameter one type: that of the column where it is a new value, text
+    where it is compared. It refuses a statement that needs both, but nothing in here ever
+    asks a real database, so this looks for the pattern.
+  */
+  let seen = 0;
+
+  eachSql((file, body) => {
+    const [, values = ''] = /\bINSERT\s+INTO\b[^)]*\)\s*SELECT\b([\s\S]*?)\bFROM\b/i.exec(body) || [];
+
+    values.split(',').map((value) => value.trim()).filter((value) => /^\$\d+$/.test(value)).forEach((parameter) => {
+      seen += 1;
+      const uses = body.match(/\$\d+/g).filter((found) => found === parameter);
+      assert.strictEqual(uses.length, 1, `${file} inserts ${parameter} and uses it again:\n${body.slice(0, 120)}`);
+    });
+  });
+
+  assert.ok(seen > 0, 'found no INSERT ... SELECT to look at');
 });
 
 // --- Missing data -----------------------------------------------------------
@@ -699,7 +724,13 @@ async function runCommand(world, name, sub) {
     guild: world.guild,
     guildId: world.guild.id,
     user: { tag: 'someone' },
-    options: { getSubcommand: () => sub, getString: () => null, getChannel: () => world.channel },
+    options: {
+      getSubcommand: () => sub,
+      getString: () => null,
+      getInteger: () => null,
+      getChannel: () => world.channel,
+      getRole: () => world.role,
+    },
     inGuild: () => true,
     memberPermissions: { has: () => true },
     deferReply: async () => {},
@@ -1031,6 +1062,35 @@ check('the list shows every alert and which ones are switched off, however many 
   const text = await list();
   assert.strictEqual(text.match(/#\d+\*\*/g).length, 25);
   assert.strictEqual(text.match(/· ⚠️ switched off/gu).length, 24);
+});
+
+check('an alert is only added where the bot may post it, and a ping that reaches nobody is named', async () => {
+  const world = createWorld(about(API.up));
+  const add = (missing) => {
+    world.channel.permissionsFor = () => ({ has: (needed) => ![needed].flat().includes(missing) });
+    return runCommand(world, 'alert', 'add');
+  };
+  let added = 0;
+
+  store.addAlert = async () => {
+    added += 1;
+    return { ...world.alert, id: added, cooldown_minutes: 15 };
+  };
+
+  assert.match(await add(PermissionFlagsBits.ViewChannel), /^I need View Channel/);
+  assert.match(await add(PermissionFlagsBits.SendMessages), /^I need .*Send Messages/);
+  assert.match(await add(PermissionFlagsBits.EmbedLinks), /^I need .*Embed Links/);
+  assert.strictEqual(added, 0);
+
+  assert.doesNotMatch(await add(PermissionFlagsBits.MentionEveryone), /will not notify/);
+  world.role = { id: 'staff', mentionable: false };
+  assert.match(await add(PermissionFlagsBits.MentionEveryone), /will not notify .*Allow anyone to @mention this role/);
+  assert.doesNotMatch(await add(), /will not notify/);
+  world.role.mentionable = true;
+  assert.doesNotMatch(await add(PermissionFlagsBits.MentionEveryone), /will not notify/);
+  world.role = { id: world.guild.id, mentionable: false };
+  assert.match(await add(), /will not notify .*Choose another role/);
+  assert.strictEqual(added, 5);
 });
 
 check('nothing is asked about a guild that Discord has trouble with', async () => {
