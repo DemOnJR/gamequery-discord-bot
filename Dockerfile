@@ -1,6 +1,6 @@
 # Not Node 26 yet: its fetch sends all requests to one service over one shared
 # connection. If that dies silently, every request fails for up to two minutes.
-FROM node:24-alpine
+FROM node:26-alpine
 
 # DejaVu is what the chart renderer draws its labels with. @napi-rs/canvas ships
 # prebuilt binaries but no fonts, and a missing font produces a valid PNG with
