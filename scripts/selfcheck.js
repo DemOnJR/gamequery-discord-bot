@@ -13,6 +13,7 @@
 */
 
 const assert = require('assert');
+const net = require('net');
 const path = require('path');
 
 process.env.GAMES_JSON_PATH = process.env.GAMES_JSON_PATH
@@ -162,6 +163,24 @@ check('address validation accepts ip:port and rejects the rest', () => {
   assert.strictEqual(servers.validateAddress('203.0.113.10').ok, false, 'a missing port must be rejected');
   assert.strictEqual(servers.validateAddress('203.0.113.999:27015').ok, false, 'a bad octet must be rejected');
   assert.strictEqual(servers.validateAddress('203.0.113.10:99999').ok, false, 'a bad port must be rejected');
+  // Some programs read this one as 10.0.0.1.
+  assert.strictEqual(servers.validateAddress('012.0.0.1:27015').ok, false, 'an extra 0 must be rejected');
+});
+
+check('only addresses that can be reached from the internet are accepted', () => {
+  const unreachable = new net.BlockList();
+  [
+    ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12],
+    ['192.168.0.0', 16], ['224.0.0.0', 3],
+  ].forEach(([network, bits]) => unreachable.addSubnet(network, bits));
+
+  for (let start = 0; start < 256 * 256; start += 1) {
+    [`${start >> 8}.${start & 255}.0.0`, `${start >> 8}.${start & 255}.255.255`].forEach((ip) => {
+      assert.strictEqual(servers.validateAddress(`${ip}:27015`).ok, !unreachable.check(ip), ip);
+    });
+  }
+
+  assert.match(servers.validateAddress('192.168.0.1:27015').reason, /private address/);
 });
 
 // --- Chart rendering --------------------------------------------------------

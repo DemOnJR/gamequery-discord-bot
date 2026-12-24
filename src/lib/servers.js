@@ -1,5 +1,6 @@
 'use strict';
 
+const net = require('net');
 const db = require('./db');
 const store = require('./store');
 const source = require('./source');
@@ -8,14 +9,18 @@ const config = require('../config');
 
 const IP_PORT = /^(\d{1,3}\.){3}\d{1,3}:\d{1,5}$/;
 
+// Nobody can reach these from the internet: private networks, the computer itself, multicast and reserved.
+const UNREACHABLE = /^(0|10|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])|127|169\.254|172\.(1[6-9]|2\d|3[01])|192\.168|22[4-9]|2[3-5]\d)\./;
+
 function normalizeAddress(value) {
   return String(value || '').trim().toLowerCase();
 }
 
 /*
-  The API only accepts dotted-quad IP:port, so a hostname typed into Discord
-  would be silently dropped rather than checked. Rejecting it here, with the
-  reason, beats accepting a server that will never come online.
+  The API only accepts dotted-quad IP:port that can be reached from the internet, so
+  a hostname or a private address typed into Discord would be silently dropped rather
+  than checked. Rejecting it here, with the reason, beats accepting a server that
+  will never come online.
 */
 function validateAddress(value) {
   const address = normalizeAddress(value);
@@ -32,10 +37,13 @@ function validateAddress(value) {
   }
 
   const [ip, portRaw] = address.split(':');
-  const octets = ip.split('.').map((part) => Number(part));
 
-  if (octets.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255)) {
-    return { ok: false, reason: 'That IP address has an octet outside 0-255.' };
+  if (!net.isIPv4(ip)) {
+    return { ok: false, reason: 'That is not a valid IP address. Each part is a number from 0 to 255, without an extra 0 in front.' };
+  }
+
+  if (UNREACHABLE.test(ip)) {
+    return { ok: false, reason: 'That is a private address, so nobody can reach it from the internet. Use the public IP of the server.' };
   }
 
   const port = Number(portRaw);
